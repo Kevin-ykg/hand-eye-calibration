@@ -1,0 +1,18 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>手眼标定精度报告</title>
+<style>body{font:16px 'Microsoft YaHei',sans-serif;color:#182735;margin:40px auto;max-width:1050px;padding:0 20px}h1,h2{color:#102d43}
+table{border-collapse:collapse;width:100%}th,td{padding:9px 12px;border-bottom:1px solid #dae4ed;text-align:left}
+th,pre{background:#edf4f9}pre{padding:18px;overflow:auto}.meta{color:#436277}</style>
+<h1>手眼标定精度报告</h1><p class="meta"><a href='https://researchdata.cab.unipd.it/122/'>Koide–Menegatti 2019 &#183; UR5 / Flea3</a> · CC BY 4.0 · OpenCV 4.12 / Park</p>
+<h2>相机 → 机器人末端</h2><p>矩阵作用于列向量，平移单位 mm。</p><pre>    -0.024666      0.018478      0.999525     82.375834
+    -0.707771     -0.706429     -0.004407    152.081120
+     0.706012     -0.707543      0.030502     62.692830
+     0.000000      0.000000      0.000000      1.000000</pre>
+<h2>留出姿态验证</h2><p>使用已冻结的标定结果预测标定板。平移及旋转与该帧的 PnP 位姿比较。像素误差为预测点与检测点距离的 RMS。</p>
+<table><tr><th>指标</th><th>有效帧数</th><th>RMS</th><th>最大</th><th>最大值帧号</th></tr>
+<tr><td>板位置差</td><td>4</td><td>3.4471 mm</td><td>4.2004 mm</td><td>007</td></tr><tr><td>板姿态差</td><td>4</td><td>1.0817 °</td><td>1.4979 °</td><td>012</td></tr><tr><td>角点预测误差</td><td>4</td><td>9.8323 px</td><td>13.4950 px</td><td>007</td></tr></table>
+<p>验证组有效 4 / 4 帧。标定组使用 14 帧。</p>
+<p>SPIRIT 四视图平面度 RMS 0.5550 mm，去畸变像素重投影 RMS 8.2507 px。</p>
+<h2>逐帧记录</h2><table><tr><th>ID</th><th>分组</th><th>状态</th><th>mm</th><th>°</th><th>px</th></tr>
+<tr><td>000</td><td>标定</td><td>完成</td><td>2.5317</td><td>1.1169</td><td>5.3179</td></tr><tr><td>001</td><td>标定</td><td>完成</td><td>3.3833</td><td>1.3264</td><td>11.9948</td></tr><tr><td>002</td><td>验证</td><td>完成</td><td>3.2018</td><td>0.8312</td><td>9.5072</td></tr><tr><td>003</td><td>标定</td><td>完成</td><td>2.5040</td><td>1.2568</td><td>3.2751</td></tr><tr><td>004</td><td>标定</td><td>完成</td><td>0.4725</td><td>0.8007</td><td>1.6918</td></tr><tr><td>005</td><td>标定</td><td>完成</td><td>0.8714</td><td>0.8791</td><td>1.9749</td></tr><tr><td>006</td><td>标定</td><td>完成</td><td>4.8833</td><td>0.9737</td><td>16.6892</td></tr><tr><td>007</td><td>验证</td><td>完成</td><td>4.2004</td><td>1.0426</td><td>13.4950</td></tr><tr><td>008</td><td>标定</td><td>完成</td><td>2.9542</td><td>0.6823</td><td>11.6433</td></tr><tr><td>009</td><td>标定</td><td>完成</td><td>2.9796</td><td>1.3262</td><td>4.9656</td></tr><tr><td>010</td><td>标定</td><td>完成</td><td>3.7732</td><td>1.6443</td><td>11.1859</td></tr><tr><td>011</td><td>标定</td><td>完成</td><td>3.8975</td><td>1.0411</td><td>9.6169</td></tr><tr><td>012</td><td>验证</td><td>完成</td><td>3.0930</td><td>1.4979</td><td>2.1273</td></tr><tr><td>013</td><td>标定</td><td>完成</td><td>1.2175</td><td>1.0268</td><td>3.9629</td></tr><tr><td>014</td><td>标定</td><td>完成</td><td>1.9033</td><td>1.1377</td><td>4.5588</td></tr><tr><td>015</td><td>标定</td><td>完成</td><td>4.3999</td><td>1.1353</td><td>13.0173</td></tr><tr><td>016</td><td>标定</td><td>完成</td><td>3.7166</td><td>1.2208</td><td>10.4711</td></tr><tr><td>017</td><td>验证</td><td>完成</td><td>3.1731</td><td>0.8115</td><td>10.4721</td></tr></table>
+<h2>配对诊断</h2><ul></ul><p>内参、畸变、板参数、安装关系和帧号见 extrinsic.json。原始配对和标准化机器人位姿见 frames.csv。</p>
+</html>

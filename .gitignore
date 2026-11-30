@@ -1,0 +1,14 @@
+build/
+bin/
+obj/
+outDebug/
+outRelease/
+release/
+third_party/
+opencv-4.12.0.zip
+opencv-4.12.0-windows.exe
+koide.tar.gz
+*.user
+.vs/
+__pycache__/
+

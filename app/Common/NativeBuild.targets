@@ -1,0 +1,23 @@
+<Project>
+  <PropertyGroup>
+    <ApplicationIcon>$(MSBuildThisFileDirectory)HandEyes.ico</ApplicationIcon>
+    <NativeOutput>$(MSBuildThisFileDirectory)..\..\build\native\$(Configuration)</NativeOutput>
+    <OpenCVBin>$(MSBuildThisFileDirectory)..\..\third_party\opencv\build\x64\vc16\bin</OpenCVBin>
+    <OpenCVSuffix Condition="'$(Configuration)'=='Debug'">d</OpenCVSuffix>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="$(ApplicationIcon)" Link="HandEyes.ico" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildRuntimeType)'=='Full'">
+    <ProjectReference Include="../../native/HandEyeNative.vcxproj" ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true" SetPlatform="Platform=x64" />
+  </ItemGroup>
+  <Target Name="CopyHandEyeRuntime" AfterTargets="Build">
+    <ItemGroup>
+      <HandEyeRuntime Include="$(NativeOutput)\HandEyeNative.dll;$(OpenCVBin)\opencv_world4120$(OpenCVSuffix).dll" />
+      <HandEyeRuntime Include="$(NativeOutput)\HandEyeNative.pdb" Condition="'$(Configuration)'=='Debug'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(HandEyeRuntime)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
+

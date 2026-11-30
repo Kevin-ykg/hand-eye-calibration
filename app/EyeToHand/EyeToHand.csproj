@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>FIXED_CAMERA</DefineConstants>
+    <PlatformTarget>x64</PlatformTarget>
+    <RootNamespace>HandEyes</RootNamespace>
+    <StartupObject>HandEyes.Program</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Common/*.cs" Link="%(Filename)%(Extension)" />
+    <Page Include="../Common/MainWindow.xaml" Link="MainWindow.xaml" />
+  </ItemGroup>
+  <Import Project="../Common/NativeBuild.targets" />
+</Project>
+

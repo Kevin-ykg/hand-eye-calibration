@@ -1,0 +1,17 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Folder Name="/app/">
+    <Project Path="app/EyeInHand/EyeInHand.csproj" />
+    <Project Path="app/EyeToHand/EyeToHand.csproj" />
+  </Folder>
+  <Project Path="native/HandEyeNative.vcxproj" Id="05b5490d-a2f3-411a-b65e-e35c7f3c0a3b" />
+  <Folder Name="/文档/">
+    <File Path="README.md" />
+    <File Path="docs/guide.md" />
+    <File Path="docs/calibration.md" />
+    <File Path="docs/accuracy.md" />
+    <File Path="docs/sources.md" />
+  </Folder>
+</Solution>
