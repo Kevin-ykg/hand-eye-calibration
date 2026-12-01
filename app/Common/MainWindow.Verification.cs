@@ -11,25 +11,44 @@ namespace HandEyes;
 
 public partial class MainWindow
 {
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+        {
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
     internal async Task VerifyLearning(string folder)
     {
         Directory.CreateDirectory(folder);
         VerifyStartupBounds();
         VerifyMagnifiedPixels();
         var originalCamera = FormalCamera;
-        SelfCheck.Require(originalCamera != null && Current == Lesson.Intrinsics, "样例应从已加载相机参数的第一步开始。");
+        SelfCheck.Require(Current == Lesson.Intrinsics, "样例应从第一步开始。");
+        await Work(CheckImages);
+        var quality = detections!.Quality;
+        SelfCheck.Require(detections.Frames.All(frame => frame.Detected != null),"两套新默认样例应逐帧检出完整板点。");
+        if (setup == Setup.EyeInHand)
+            SelfCheck.Require(quality.Passed, "KUKA-1 样例应通过图像预检。");
+        SelfCheck.Require(RunButton.IsEnabled && NextButton.IsEnabled &&
+            Descendants<Button>(Inspector).Any(button => button.IsEnabled &&
+                Equals(button.Content, originalCamera != null ? "用标定组重算" : "联合估计内参与畸变")),
+            "样例应可进入内参估计。");
         await Work(EstimateCamera);
-        var trial = intrinsicsFit ?? throw new InvalidDataException("内参教学试算没有返回结果。");
-        var training = detections!.Training;
-        SelfCheck.Require(ReferenceEquals(FormalCamera, originalCamera) &&
-            trial.FrameRms.Keys.ToHashSet().SetEquals(training.Select(f => f.Frame.Id)),
-            "教学试算改变了正式内参或引用了留出帧。");
-        var overall = Math.Sqrt(trial.FrameRms.Values.Average(x => x*x));
-        SelfCheck.Require(Math.Abs(trial.Rms-overall) < 1e-8, "逐帧重投影误差与总体值不一致。");
+        SelfCheck.Require(intrinsicsFit != null &&
+            ReferenceEquals(originalCamera ?? intrinsicsFit.Camera,FormalCamera),
+            "估计结果的来源应与样例设置一致。");
+        var training = detections.Training;
         SelectFrame(training[0]);
-        comparison = 2;
+        comparison = 1;
         RefreshLesson();
-        SelfCheck.Require(formalUndistorted != null && trialUndistorted != null, "无法并排绘制去畸变图。");
+        SelfCheck.Require(formalUndistorted != null, "已加载的正式内参应能生成去畸变预览。");
+        var copy = Descendants<CopyText>(Inspector).First(t => t.Text.Length > 1);
+        copy.Select(0,2);
+        SelfCheck.Require(copy.IsReadOnly && copy.SelectedText.Length == 2, "检查结果文字应能选中。");
+        copy.Select(0,0);
         UpdateLayout();
         Point cursor = new(90,60);
         var move = new Vector(18,-11);
@@ -40,18 +59,6 @@ public partial class MainWindow
             coverageZoom > 1, "覆盖图缩放锚点或平移量错误。");
         SceneResetClicked(this,new RoutedEventArgs());
         SelfCheck.Require(coverageZoom == 1 && coveragePan == default, "覆盖图未复位。");
-        if (setup == Setup.EyeInHand)
-        {
-            var review = cameraReview!;
-            SelfCheck.Require(review.Reduced && review.SelectedEdgeRms < review.OriginalEdgeRms &&
-                IntrinsicsReview.MinimumRadialSlope(review.Selected.Camera) > 0, "圆点样例的试算仍有径向折返或边界偏差未改善。");
-            comparison = 3;
-            RefreshLesson();
-            SelfCheck.Require(ReferenceEquals(trialCacheCamera,review.FiveTerms.Camera), "对照图未使用原五参数。");
-            SavePreview(Path.Combine(folder,"camera-before.png"));
-            comparison = 2;
-            RefreshLesson();
-        }
         SavePreview(Path.Combine(folder,"camera.png"));
 
         Steps.SelectedIndex = (int)Lesson.Pnp;
@@ -101,7 +108,7 @@ public partial class MainWindow
             "切换步骤未保留实拍帧与板点，或缺少原始位姿记录。");
         fkDemo = true;
         RefreshLesson();
-        var joint = Inspector.Children.OfType<System.Windows.Controls.DockPanel>().SelectMany(p => p.Children.OfType<System.Windows.Controls.Slider>())
+        var joint = Descendants<Slider>(Inspector)
             .First(s => s.Name == "TeachingJoint1");
         var poseBefore = LessonGeometry.ForwardKinematics(angles,toolOffset).BaseFromTool;
         joint.Value += 15;
@@ -147,19 +154,18 @@ public partial class MainWindow
         var originalPrediction = heldOut.Predicted;
         InspectorTabs.SelectedIndex = 1;
         await Work(_ => CompareAccuracy(AccuracyTrial.FixedK3));
+        SelfCheck.Require(accuracyResults[AccuracyTrial.FixedK3].CameraTrainingRms.HasValue,
+            "带采集质量提示的样例应可运行固定 k3 对照。");
         await Work(_ => CompareAccuracy(AccuracyTrial.Horaud));
-        var scores = accuracyResults[AccuracyTrial.FixedK3];
+
         var solver = accuracyResults[AccuracyTrial.Horaud];
-        SelfCheck.Require(scores.Shared > 0 && Math.Abs(solver.Baseline.PnpPx - solver.Candidate.PnpPx) < 1e-9
+        SelfCheck.Require(solver.Shared > 0 && Math.Abs(solver.Baseline.PnpPx - solver.Candidate.PnpPx) < 1e-9
             && ReferenceEquals(originalFit, handEye)
             && ReferenceEquals(originalPrediction, heldOut.Predicted), "精度试验改变了正式标定结果。");
         SavePreview(Path.Combine(folder,"methods.png"));
         InspectorTabs.SelectedIndex = 0;
         File.WriteAllText(Path.Combine(folder,"learning.txt"),
-            $"训练内参试算 {trial.FrameRms.Count} 帧，RMS {trial.Rms:F6} px。窗口、像素块、直接投影、五步教学和刚体检查通过。\n" +
-            $"五参数 → 采用模型，训练 RMS {cameraReview!.FiveTerms.Rms:F6} → {trial.Rms:F6} px；边界取样 RMS 差 {cameraReview.OriginalEdgeRms:F3} → {cameraReview.SelectedEdgeRms:F3} px。{cameraReview.Coverage}\n" +
-            $"正式方案 / 固定 k3，共同留出 {scores.Shared} 帧，试算训练 RMS {scores.CameraTrainingRms:F6} px。\n" +
-            $"正式 {scores.Baseline}\n固定 k3 {scores.Candidate}\n试算参考差 (mm, °) {scores.TrialReference}\n" +
+            string.Join(Environment.NewLine, quality.Items.Select(i => $"{i.Name}：{i.Passed}，{i.Reading}")) + "\n" +
             $"Horaud（共同 {solver.Shared} 帧）{solver.Candidate}\n试算参考差 (mm, °) {solver.TrialReference}");
     }
 

@@ -4,20 +4,24 @@
 
 | 应用 | 输出方向 | 随附数据 |
 | --- | --- | --- |
-| 眼在手上 | 相机 → 机器人末端 | Koide–Menegatti 的 UR5 实拍圆点板和 SPIRIT 四视图 |
-| 眼在手外 | 相机 → 机器人基座 | METRIC v1.1 小工作站的 Kinect V2 Camera 1 实拍棋盘 |
+| 眼在手上 | 相机 → 机器人末端 | RWHE-Calib KUKA-1，30 张 1928 × 1208 的 Basler 实拍棋盘图与位姿 |
+| 眼在手外 | 相机 → 机器人基座 | ROS-Industrial，16 张 1600 × 1200 的 AVT Mako 固定相机 ChArUco 实拍图与位姿 |
 
 打开 [EyeInHand.exe](release/EyeInHand.exe) 或 [EyeToHand.exe](release/EyeToHand.exe)。两个程序都从可执行文件的上级目录查找 `data`，复制时将 `release` 和 `data` 保留为同级目录。Windows 需要 .NET 10 Desktop Runtime（x64）和 Visual C++ x64 运行时。
 
 - [用两张实拍图走一遍标定](docs/guide.md#五步实拍练习)
 - [从拍摄要求到橙圈投影，逐步对照 OpenCV 实现](docs/calibration.md)
+- [采集、求解及界面响应实测](docs/performance.md)
 - [两套实拍数据的精度对照与改进方向](docs/accuracy.md)
 - [构建、运行与调试](docs/guide.md#构建运行与调试)
 - [样例、论文及许可](docs/sources.md)
 - [导入模板](templates/)
-- [手动导入另一套实拍数据（Cal2，31 组）](data/import-examples/Cal2/README.md)
-- [眼在手上精度报告](reports/eye-in-hand/report.html)
-- [眼在手外精度报告](reports/eye-to-hand/report.html)
+- [用 Udacity 实拍棋盘从零标定相机，10 张训练、3 张独立验证](data/import-examples/Udacity-chessboard/README.md)
+- [区分法兰和工具 TCP，填写工具安装矩阵](docs/calibration.md#法兰与工具-tcp)
+- [眼在手上默认样例和手动导入设置](data/import-examples/KUKA-1/README.md)
+- [眼在手外默认样例和手动导入设置](data/import-examples/ROS-Industrial-ChArUco/README.md)
+- [历史眼在手上报告 · Koide](reports/eye-in-hand/report.html)
+- [历史眼在手外报告 · METRIC](reports/eye-to-hand/report.html)
 
-`release/` 存放可直接运行的发布版本，`templates/` 提供位姿和内参填写模板，`tools/` 用于发布、样例配对、下载与报告复核。运行已经打包的应用只需对应的发布文件和所使用的数据；开发和复现使用上述三个目录。
+`release/` 是集中分发用的副本，由 `tools/stage-release.ps1` 从两个项目的 Release 编译输出复制而来，两款程序共用一套 OpenCV DLL。开发时也可直接启动 [EyeInHand 的编译输出](app/EyeInHand/bin/Release/net10.0-windows/EyeInHand.exe) 或 [EyeToHand 的编译输出](app/EyeToHand/bin/Release/net10.0-windows/EyeToHand.exe)。它们会沿父目录查找样例数据。重新编译后需再运行发布脚本才会更新根目录的副本。`templates/` 提供位姿和内参填写模板，`tools/` 用于发布、样例配对、下载与报告复核。
 

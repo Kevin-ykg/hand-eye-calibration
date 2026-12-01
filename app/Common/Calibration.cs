@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 
 namespace HandEyes;
@@ -10,6 +11,7 @@ internal sealed class Observation(Frame frame, bool heldOut)
     public string Status { get; set; } = "待处理";
     public double[]? Detected { get; set; }
     public bool ImageMatchesCamera { get; set; }
+    public ViewQuality? Quality { get; set; }
     public double[]? Reprojected { get; set; }
     public double[]? RotationVector { get; set; }
     public double[]? Predicted { get; set; }
@@ -20,21 +22,25 @@ internal sealed class Observation(Frame frame, bool heldOut)
     public double? Pixels { get; set; }
 }
 
-internal record Detections(List<Observation> Frames, int Width, int Height)
+internal record Detections(List<Observation> Frames, int Width, int Height, CameraImageQuality Quality)
 {
     public Observation[] Training => Frames.Where(f => !f.HeldOut && f.Detected != null).ToArray();
 }
 
 internal record IntrinsicsFit(Camera Camera, double Rms, IReadOnlyDictionary<string, double> FrameRms);
-internal enum DistortionFit { FiveTerms, FixedK3, RadialK1 }
+internal record DistortionFit(int Radial, int Tangential)
+{
+    public static readonly DistortionFit FiveTerms = new(3,2), FixedK3 = new(2,2), RadialK1 = new(1,0);
+    public string Label => $"径向 {Radial} 项 · 切向 {Tangential} 项";
+}
 internal record HandEyeFit(double[] Extrinsic, double[] BoardMount);
 
 internal record Run(Dataset Dataset, Setup Setup, Camera Camera, double[] Extrinsic, double[] BoardMount,
     List<Observation> Frames, double? PlaneMm, double? PlanePx, (double Mm, double Deg)? Reference,
     string? IndependentIssue)
 {
-    public string Direction => Setup == Setup.EyeInHand ? "相机 → 机器人末端" : "相机 → 机器人基座";
-    public string MountDirection => Setup == Setup.EyeInHand ? "标定板 → 机器人基座" : "标定板 → 机器人末端";
+    public string Direction => Setup == Setup.EyeInHand ? $"相机 → {Dataset.EndName}" : "相机 → 机器人基座";
+    public string MountDirection => Setup == Setup.EyeInHand ? "标定板 → 机器人基座" : $"标定板 → {Dataset.EndName}";
     public IEnumerable<Observation> Holdout => Frames.Where(f => f.HeldOut && f.Pixels.HasValue);
 }
 
@@ -45,13 +51,17 @@ internal static class Calibration
         if (data.Board.Columns < 3 || data.Board.Rows < 3 || data.Board.Columns > 40 ||
             data.Board.Rows > 40 || !double.IsFinite(data.Board.SpacingMm) || data.Board.SpacingMm <= 0)
             throw new InvalidDataException("请检查标定板点数和毫米间距。行列需介于 3 和 40。");
-        if (!data.Board.Circles && (data.Board.Columns + data.Board.Rows) % 2 == 0)
+        if (!data.ImagesOnly && !data.Board.Circles && data.Board.Charuco == null &&
+            (data.Board.Columns + data.Board.Rows) % 2 == 0)
             throw new InvalidDataException("棋盘的内角点行列须一奇一偶，程序以黑白格确定板的方向。");
 
-        var observations = Split(data.Frames);
+        var observations = data.ImagesOnly
+            ? data.Frames.Select(f => new Observation(f,f.CameraHoldout)).ToList()
+            : Split(data.Frames);
         var camera = data.Camera;
         int width = camera?.Width ?? 0, height = camera?.Height ?? 0;
         var board = data.Board;
+        var xyz = board.Points;
         if (camera == null)
         {
             foreach (var obs in observations.Where(o => !o.HeldOut))
@@ -68,6 +78,7 @@ internal static class Calibration
         int completed = 0;
         Parallel.ForEach(observations, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount) }, obs =>
         {
+            byte[]? gray = null;
             try
             {
                 var image = Datasets.Image(obs.Frame.Image);
@@ -78,10 +89,32 @@ internal static class Calibration
                 }
                 var pixels = new double[2*board.Count];
                 obs.ImageMatchesCamera = true;
-                int code = Native.he_detect(Datasets.Gray(image), width, height, board.Columns, board.Rows,
-                    board.Circles ? 1 : 0, pixels);
-                obs.Status = code switch { 1 => "已检测", -2 => "棋盘格或朝向校验失败", -1 => "图像检测计算失败", _ => "未找到完整标定板" };
-                if (code == 1) obs.Detected = pixels;
+                // 原生入口同步，只读取宽×高字节。工作线程复用缓冲，避免每帧分配一块大对象。
+                gray = ArrayPool<byte>.Shared.Rent(checked(width*height));
+                Datasets.CopyGray(image,gray);
+                int circles = board.Circles ? 1 : 0;
+                int code = board.Charuco is {} tags
+                    ? Native.he_detect_charuco(gray,width,height,board.Columns,board.Rows,board.SpacingMm,
+                        tags.MarkerMm,tags.Dictionary,pixels)
+                    : data.ImagesOnly
+                        ? Native.he_detect_camera(gray,width,height,board.Columns,board.Rows,circles,pixels)
+                        : Native.he_detect(gray,width,height,board.Columns,board.Rows,circles,pixels);
+                obs.Status = code switch
+                {
+                    1 => "已检测",
+                    -2 when board.Charuco != null => "ChArUco 标记无法唯一确定点序",
+                    -2 => data.ImagesOnly ? "棋盘内部格校验失败" : "棋盘格或朝向校验失败",
+                    -1 => "图像检测计算失败",
+                    _ => "未找到完整标定板"
+                };
+                if (code == 1)
+                {
+                    obs.Detected = pixels;
+                    var metrics = new double[4];
+                    if (Native.he_view_quality(gray,width,height,xyz,pixels,board.Columns,
+                        board.Rows,circles,metrics) == 1)
+                        obs.Quality = new(metrics[0],metrics[1],metrics[2],metrics[3]);
+                }
             }
             catch (Exception ex) when (ex is IOException or NotSupportedException or FileFormatException)
             {
@@ -89,59 +122,61 @@ internal static class Calibration
             }
             finally
             {
+                if (gray != null) ArrayPool<byte>.Shared.Return(gray);
                 var count = Interlocked.Increment(ref completed);
                 progress?.Report($"检测实拍图 {count} / {observations.Count}");
             }
         });
 
-        return new(observations, width, height);
+        return new(observations, width, height, CameraImageQuality.Check(observations,width,height));
     }
 
-    public static IntrinsicsFit EstimateCamera(Board board, Detections detections, DistortionFit model = DistortionFit.FiveTerms)
+    public static IntrinsicsFit EstimateCamera(Board board, Detections detections, DistortionFit? model = null)
     {
+        model ??= DistortionFit.FiveTerms;
         var training = detections.Training;
-        if (training.Length < 5)
-            throw new InvalidDataException($"标定组只检测到 {training.Length} 张有效图像，至少需要 5 张。");
+        // 每张平面图提供两个独立的内参约束。要求至少三张有效图，再由求解器处理数值失败。
+        if (training.Length < 3)
+            throw new InvalidDataException($"标定组只检测到 {training.Length} 张有效图像，估计内参至少需要 3 张。");
         var k = new double[9];
         var d = new double[8];
         var frameRms = new double[training.Length];
         // 图像点按「帧、点、u/v」连续排列，frameRms 的索引与 training 对应。
         var xy = training.SelectMany(o => o.Detected!).ToArray();
-        CameraFit fit = model switch
-        {
-            DistortionFit.FixedK3 => Native.he_intrinsics_fixed_k3,
-            DistortionFit.RadialK1 => Native.he_intrinsics_radial_k1,
-            _ => Native.he_intrinsics_details
-        };
-        int code = fit(board.Points, xy, board.Count, training.Length, detections.Width, detections.Height,
-            k, d, out double rms, frameRms);
-        if (code != 1) throw new InvalidDataException("相机内参求解失败。请检查板尺寸和拍摄角度。");
-        return new(new(detections.Width, detections.Height, k, d), rms,
+        int code = Native.he_intrinsics_model(board.Points, xy, board.Count, training.Length,
+            detections.Width, detections.Height,model.Radial,model.Tangential,k,d,out double rms,frameRms);
+        if (code != 1 || !double.IsFinite(rms) || frameRms.Any(error => !double.IsFinite(error)))
+            throw new InvalidDataException("相机内参求解失败。请检查板尺寸和拍摄角度。");
+        var camera = Datasets.ValidateCamera(new(detections.Width, detections.Height, k, d));
+        return new(camera, rms,
             training.Select((o, i) => (o.Frame.Id, Error: frameRms[i])).ToDictionary(f => f.Id, f => f.Error));
     }
-
-    private delegate int CameraFit(double[] xyz, double[] xy, int count, int frames, int width, int height,
-        double[] k, double[] d, out double rms, double[] frameRms);
 
     public static void Observe(Board board, Detections detections, Camera camera)
     {
         var xyz = board.Points;
         foreach (var obs in detections.Frames.Where(o => o.Detected != null))
         {
-            var pose = new double[16];
-            var rotation = new double[3];
-            if (Native.he_pnp_details(xyz, obs.Detected!, board.Count, camera.K, camera.D, pose, rotation) == 1)
+            if (FitBoardPose(xyz, obs.Detected!, camera) is {} fit)
             {
-                obs.CameraFromBoard = pose;
-                obs.RotationVector = rotation;
-                var imagePoints = new double[2*board.Count];
-                if (Native.he_project(xyz, board.Count, pose, camera.K, camera.D, imagePoints) == 1 &&
-                    imagePoints.All(double.IsFinite))
-                    obs.Reprojected = imagePoints;
+                (obs.CameraFromBoard, obs.RotationVector, obs.Reprojected) = fit;
                 obs.Status = "已求板位姿";
             }
             else obs.Status = "PnP 求解失败或标定板位于相机后方";
         }
+    }
+
+    // 每帧只拟合板位姿。留出图可以复用此入口复核像素误差，输入 K、D 不参与优化，也不修改观测。
+    internal static (double[] Pose, double[] Rotation, double[]? Pixels)? FitBoardPose(
+        double[] xyz, double[] detected, Camera camera)
+    {
+        int count = xyz.Length/3;
+        var pose = new double[16];
+        var rotation = new double[3];
+        if (Native.he_pnp_details(xyz,detected,count,camera.K,camera.D,pose,rotation) != 1) return null;
+        var pixels = new double[2*count];
+        bool projected = Native.he_project(xyz,count,pose,camera.K,camera.D,pixels) == 1 && pixels.All(double.IsFinite);
+        return (pose,rotation,projected ? pixels : null);
     }
 
     public static HandEyeFit Fit(Setup setup, Detections detections, bool useHoraud = false)

@@ -13,23 +13,28 @@ public partial class MainWindow
         {
             case Lesson.Intrinsics:
                 Method("1　拍什么样的图", "固定镜头焦距、对焦、分辨率和裁剪。整块刚性平板及其边缘要清晰可见。让板出现在中心、四边和四角，绕不同轴倾斜并改变距离。运动模糊、反光和反复拍同一正视角会削弱约束。");
-                Method("2　建立毫米与像素的对应",
-                    data?.Board.Circles == true
+                Method("2　对应板点与图像像素",
+                    data?.Board.Charuco != null
+                        ? "ChArUco 样例先在原图找棋盘内角点，用解码标记匹配物理点号。标记覆盖一部分板面时，仍可用它确定完整棋盘的点序。"
+                        : data?.Board.Circles == true
                         ? "按板面交错顺序生成 Z=0 的毫米坐标。findCirclesGrid 用 ASYMMETRIC_GRID 返回有序圆心。检查板方向、点号和实际中心距。"
-                        : "棋盘填写内角点列数和行数。findChessboardCorners 先搜半分辨率，再回原图由 cornerSubPix 精化。黑白格核验固定点序。非对称圆点板走 findCirclesGrid 分支。");
-                Method("3　张正友平面标定", "每幅图的板点与像素确定一个平面单应。calibrateCamera 用多个单应初始化内参，再用 Levenberg–Marquardt 联合调整 K、D 和各帧板位姿，最小化原图上点的重投影平方误差。只用标定组，至少 5 张有效图。");
-                Method("4　读出结果", "K 含 fx、fy、cx、cy（px）。默认估计 k1、k2、p1、p2、k3，缓冲区尾部补零。求解还得到各帧 rvec、tvec、总体和逐帧 RMS。本页显示 K、D、RMS，第二步用正式 K、D 重求各帧外参。");
-                Method("5　判断是否可信", "比较逐帧 RMS 和下方采样覆盖，再检查画面边缘的去畸变图。样例的一键标定使用作者参数；点击「用标定组重算」可并排查看试算值。第五步可用相同留出帧比较模型。");
+                        : "棋盘填写内角点列数和行数。仅相机模式优先在原图搜索棋盘，手眼模式先尝试半分辨率。两种模式均在原图用 cornerSubPix 精化角点，再按黑白格固定点序。");
+                Method("3　张正友平面标定", "每幅图的板点与像素确定一个平面单应。calibrateCamera 用多个单应初始化内参，再用 Levenberg–Marquardt 联合调整 K、D 和各帧板位姿。估计使用标定组有效图，至少需要 3 张。");
+                Method("4　读出结果", "K 含 fx、fy、cx、cy（px）。可选 0～3 个径向项和 0 或 2 个切向项，其余系数固定为零。程序估计各帧板位姿，并给出总体和逐帧的重投影 RMS。");
+                Method("5　判断是否可信", data?.ImagesOnly == true
+                    ? "比较下方板点覆盖与留出照片中的直线。放大原图与校正图的相同位置，沿棋盘格观察。重新估计内参前会先检查图像质量。"
+                    : "比较逐帧 RMS 和下方采样覆盖，再检查画面边缘的去畸变图。第一步可以重算内参，第五步可用相同留出帧比较模型。");
                 break;
             case Lesson.Pnp:
                 Method("1　固定成像模型", "给定正式 K、D、有序板点（mm）和该帧原图检测点（px）。棋盘行列、圆点交错方向或毫米间距错误都会传递到平移。");
                 Method("2　求板到相机的位姿", "solvePnP 使用 SOLVEPNP_ITERATIVE，以平面单应分解初始化并迭代最小化重投影误差。Rodrigues 把旋转向量（rad）转为 R，tvec 给出板原点的相机坐标（mm）。检查每个点的相机深度为正。");
-                Method("3　看点也看姿态", "projectPoints 将板点投回原图。蓝十字与绿点的距离反映本帧拟合。小棋盘或近正视图可能有两个投影相近的平面位姿，需结合其他姿态和机器人链检查。");
+                Method("3　看点也看姿态", "已得到相机坐标时，可直接调用 projectPoints(P相机, 0, 0, K, D) 得到蓝十字的原图坐标。蓝十字与绿点的距离反映本帧拟合。小棋盘或近正视图可能有两个投影相近的平面位姿，需结合其他姿态和机器人链检查。");
                 break;
             case Lesson.Robot:
                 Method("1　按 ID 配对", "每张照片匹配曝光时刻的实际机器人末端位姿。核对前导零、TCP、基座、长度及角度单位。静止采集可减少图像与位姿的时间差。");
                 Method("2　统一坐标方向", "真实计算读取 G = T_基座_末端，作用于列向量，平移为 mm。导入逆方向矩阵时取逆；欧拉角须给出轴顺序和内外旋。样例直接提供矩阵。");
-                Method("3　对照正运动学", "用关节角时应将各节变换依次相乘，再乘法兰到工具的偏置。此页 UR5 滑块演示这个乘法顺序。求解手眼时使用左侧实拍帧配对的 G。");
+                Method("3　确定工具坐标", "控制器可以记录法兰，也可以记录当前 TCP。导入时按控制器的实际输出选择。已知工具安装矩阵 T_法兰_TCP 时，TCP 位姿右乘它的逆即可还原法兰位姿。偏置留空时，手眼结果直接以记录的末端为准。");
+                Method("4　对照正运动学", "用关节角时，依次相乘得到法兰位姿，再右乘 T_法兰_TCP 得到工具位姿。UR5 滑块用于演示。实拍求解使用左侧选中帧的机器人记录和导入时指定的工具。");
                 break;
             case Lesson.HandEye:
                 Method("1　配对两条运动链", onHand
@@ -65,15 +70,26 @@ public partial class MainWindow
 
     private void Method(string title, string description)
     {
-        MethodPanel.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap, Foreground = Tea, Margin = new Thickness(0,10,0,2) });
-        Body(MethodPanel, description);
+        var key = (Current,title);
+        var body = new StackPanel { Margin = new Thickness(14,3,4,5) };
+        Body(body,description);
+        var row = new Expander { Header = title, Content = body, Margin = new Thickness(0,8,0,2),
+            IsExpanded = methodExpanded.GetValueOrDefault(key,title.StartsWith("1")) };
+        row.Expanded += (_,_) => methodExpanded[key] = true;
+        row.Collapsed += (_,_) => methodExpanded[key] = false;
+        MethodPanel.Children.Add(new Border { Child = row, Padding = new Thickness(8,3,8,5),
+            Background = MethodPanel.Children.Count % 2 == 0 ? BandTeal : BandBlue, CornerRadius = new CornerRadius(5),
+            Margin = new Thickness(0,3,0,5) });
     }
+
+    private readonly Dictionary<(Lesson,string),bool> methodExpanded = new();
 
     private void ComparisonControls(AccuracyTrial experiment, string name)
     {
         if (result == null) { Body(MethodPanel, "完成「计算预测」后可运行对照。"); return; }
         if (accuracyResults.TryGetValue(experiment, out var scores)) { ShowAccuracyScores(name, scores); return; }
+        if (experiment == AccuracyTrial.FixedK3 && detections?.Quality.Passed == false)
+            Body(MethodPanel, "采集质量有待改进。可运行对照，并结合共同留出帧判断结果。");
         ButtonIn(MethodPanel, $"运行{name}对照", async (_, _) =>
         {
             try { await Work(_ => CompareAccuracy(experiment)); }
@@ -94,7 +110,7 @@ public partial class MainWindow
     {
         var a = c.Baseline;
         var b = c.Candidate;
-        string formal = data?.Camera == null ? (cameraReview?.Reduced == true ? "仅 k1 估计" : "五参数估计") : "已加载内参";
+        string formal = data?.Camera == null ? (cameraReview?.Reduced == true ? "仅 k1 估计" : RequestedFit?.Label ?? "五参数估计") : "已加载内参";
         Body(MethodPanel, $"正式（{formal} · Park） → {name}\n" +
             $"手眼标定帧 {c.BaselineTraining} / {c.TrialTraining}，有效留出帧 {c.BaselineValid} / {c.TrialValid}。以下 RMS 使用共同的 {c.Shared} 帧。");
         Body(MethodPanel, $"单帧 PnP　{a.PnpPx:F3} → {b.PnpPx:F3} px\n机器人链　{a.ChainPx:F2} → {b.ChainPx:F2} px\n" +

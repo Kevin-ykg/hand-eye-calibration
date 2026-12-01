@@ -16,6 +16,8 @@ public partial class MainWindow : Window
     private Dataset? data;
     private Detections? detections;
     private IntrinsicsReview? cameraReview;
+    private int radialChoice, tangentialChoice = 1;
+    private DistortionFit? RequestedFit => radialChoice == 0 ? null : new(radialChoice-1,tangentialChoice*2);
     private IntrinsicsFit? intrinsicsFit => cameraReview?.Selected;
     private bool observed;
     private HandEyeFit? handEye;
@@ -41,24 +43,50 @@ public partial class MainWindow : Window
         Direction.Text = setup == Setup.EyeInHand ? "手眼结果   相机 → 机器人末端" : "手眼结果   相机 → 机器人基座";
         Photo.PointPicked += index => { point = index; RefreshPoint(); };
         Photo.ViewChanged += () => ZoomLevel.Text = $"{Photo.PixelScale:P0}";
+        Photo.PixelPositionChanged += RefreshPixelReadout;
+        Photo.MouseLeave += (_,_) => SetPixelReadout(null);
+        Deactivated += (_,_) => SetPixelReadout(null);
+        AddHandler(Keyboard.PreviewKeyDownEvent,new KeyEventHandler(PixelKeyChanged),handledEventsToo:true);
+        AddHandler(Keyboard.PreviewKeyUpEvent,new KeyEventHandler(PixelKeyChanged),handledEventsToo:true);
         RefreshLesson();
+    }
+
+    private void PixelKeyChanged(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl) RefreshPixelReadout();
+    }
+
+    private void RefreshPixelReadout() => SetPixelReadout(
+        Photo.IsMouseOver && (Keyboard.Modifiers & ModifierKeys.Control) != 0
+            ? Photo.ReadPixel(Mouse.GetPosition(Photo)) : null);
+
+    private void SetPixelReadout(PhotoPixel? pixel)
+    {
+        string value = pixel is {} p ? $"{p.Caption}  ({p.U}, {p.V})   RGB ({p.R}, {p.G}, {p.B})" : "";
+        if (PixelReadout.Text == value) return;
+        PixelReadout.Text = value;
+        PixelReadout.Visibility = pixel.HasValue ? Visibility.Visible : Visibility.Collapsed;
+        PhotoHint.Visibility = pixel.HasValue || ActualWidth < 1150 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     internal void LoadSample() => SetData(Datasets.Sample(setup));
 
-    private void SampleClicked(object sender, RoutedEventArgs e)
+    private async void SampleClicked(object sender, RoutedEventArgs e)
     {
-        try { LoadSample(); }
+        try { LoadSample(); await Work(CheckImages); }
         catch (Exception error) { ShowError(error); }
     }
 
-    private void ImportClicked(object sender, RoutedEventArgs e)
+    private async void ImportClicked(object sender, RoutedEventArgs e)
     {
         var dialog = new ImportWindow { Owner = this };
         try
         {
             if (dialog.ShowDialog() == true)
+            {
                 SetData(Datasets.Import(dialog.Folder, dialog.PoseFile, dialog.Options));
+                await Work(CheckImages);
+            }
         }
         catch (Exception error) { ShowError(error); }
     }
@@ -69,22 +97,31 @@ public partial class MainWindow : Window
         detections = null;
         observed = reveal = false;
         cameraReview = null;
+        radialChoice = 0;
+        tangentialChoice = 1;
         handEye = null;
         result = null;
         accuracyResults.Clear();
         point = 0;
         pairSecond = null;
-        comparison = 0;
+        comparison = dataset.ImagesOnly && dataset.Camera != null ? 1 : 0;
+        ResetComparisonCache();
         coverageZoom = sceneZoom = 1;
         coveragePan = scenePan = default;
         (yaw,pitch) = (-.65,.62);
         chartVisible = false;
         Steps.SelectedIndex = 0;
-        DatasetTitle.Text = $"{dataset.Name}  ·  {dataset.Frames.Count} 组配对";
-        Issues.Text = dataset.Issues.Count == 0 ? "配对完整。" : string.Join(Environment.NewLine, dataset.Issues);
+        foreach (var step in Steps.Items.OfType<ListBoxItem>().Skip(1)) step.IsEnabled = !dataset.ImagesOnly;
+        string count = dataset.ImagesOnly ? $"{dataset.Frames.Count} 张图像" : $"{dataset.Frames.Count} 组配对";
+        DatasetTitle.Text = $"{dataset.Name}  ·  {count}";
+        Direction.Text = dataset.ImagesOnly ? "仅相机标定 · 原图像素" :
+            setup == Setup.EyeInHand ? $"手眼结果   相机 → {dataset.EndName}" : "手眼结果   相机 → 基座";
+        Issues.Text = dataset.Issues.Count == 0 ? (dataset.ImagesOnly ? "按文件名读取图像。" : "配对完整。") : string.Join(Environment.NewLine, dataset.Issues);
         ImportNotes.IsExpanded = dataset.Issues.Count > 0;
-        Status.Text = $"已载入 {dataset.Frames.Count} 组实拍图与机器人位姿";
-        LoadFrames(dataset.Frames.Select(f => new Observation(f, false) { Status = "待检测" }).ToList());
+        Status.Text = "已载入 " + count;
+        var frames = dataset.Frames.Select(f => new Observation(f, f.CameraHoldout) { Status = "待检测" }).ToList();
+        LoadFrames(frames);
+        SelectFrame(frames.FirstOrDefault(f => f.HeldOut));
         SetLayers();
         RefreshLesson();
     }
@@ -97,6 +134,13 @@ public partial class MainWindow : Window
 
     internal Task RunNow() => Work(async p =>
     {
+        if (data?.ImagesOnly == true)
+        {
+            await EnsureCamera(p);
+            comparison = 1;
+            Status.Text = "已显示原图与去畸变对照";
+            return;
+        }
         await EnsureHandEye(p);
         await EnsureVerification();
         Steps.SelectedIndex = (int)Lesson.Validation;
@@ -119,8 +163,42 @@ public partial class MainWindow : Window
         var board = data!.Board;
         var detected = detections!;
         var reference = data.Camera;
-        cameraReview = await Task.Run(() => IntrinsicsReview.Calculate(board, detected, reference));
-        Status.Text = $"相机参数试算完成 · {cameraReview.Selected.FrameRms.Count} 帧 · RMS {cameraReview.Selected.Rms:F3} px";
+        var model = RequestedFit;
+        cameraReview = await Task.Run(() => IntrinsicsReview.Calculate(board, detected, reference, model));
+        Status.Text = $"相机参数估计完成 · {cameraReview.Selected.FrameRms.Count} 帧 · RMS {cameraReview.Selected.Rms:F3} px" +
+            (detected.Quality.Passed ? "" : " · 请查看采集质量提示");
+    }
+
+    private async Task CheckImages(IProgress<string> progress)
+    {
+        await EnsureDetected(progress);
+        Status.Text = detections!.Quality.Passed ? "图像质量检查通过，可以估计内参" :
+            "图像质量有待改进，仍可估计内参。补拍建议见第一步";
+    }
+
+    private void ChangeFit(int radial, int tangential)
+    {
+        if ((radial,tangential) == (radialChoice,tangentialChoice)) return;
+        (radialChoice,tangentialChoice) = (radial,tangential);
+        comparison = 0;
+        cameraReview = null;
+        ResetComparisonCache();
+        if (data?.Camera == null && detections != null)
+        {
+            observed = reveal = false;
+            handEye = null;
+            result = null;
+            accuracyResults.Clear();
+            foreach (var obs in detections.Frames)
+            {
+                obs.CameraFromBoard = obs.RotationVector = obs.Reprojected = obs.Predicted = obs.PredictedPose = null;
+                obs.Millimetres = obs.Degrees = obs.Pixels = null;
+                if (obs.Detected != null) obs.Status = "已检测";
+            }
+            FrameTable.Items.Refresh();
+        }
+        Status.Text = "已选择新的试算模型";
+        RefreshLesson();
     }
 
     private async Task EnsureCamera(IProgress<string> progress)
@@ -145,6 +223,7 @@ public partial class MainWindow : Window
 
     private async Task EnsureHandEye(IProgress<string> progress)
     {
+        if (data?.ImagesOnly == true) throw new InvalidOperationException("手眼求解需要配对的机器人位姿。");
         if (handEye != null) return;
         await EnsurePnp(progress);
         Status.Text = "正在用有效标定帧求解手眼刚体变换";
@@ -187,6 +266,11 @@ public partial class MainWindow : Window
             switch (Current)
             {
                 case Lesson.Intrinsics:
+                    if (data?.ImagesOnly == true)
+                    {
+                        await Work(async p => { await EnsureCamera(p); comparison = comparison == 1 ? 0 : 1; });
+                        break;
+                    }
                     await Work(async p => { await EnsureCamera(p); Steps.SelectedIndex++; });
                     break;
                 case Lesson.Pnp:
@@ -272,6 +356,7 @@ public partial class MainWindow : Window
     }
 
     private void FitClicked(object sender, RoutedEventArgs e) => Photo.Fit();
+
     private void ActualPixelsClicked(object sender, RoutedEventArgs e) => Photo.ActualPixels();
     private void ZoomInClicked(object sender, RoutedEventArgs e) => Photo.ZoomFromCenter(120);
     private void ZoomOutClicked(object sender, RoutedEventArgs e) => Photo.ZoomFromCenter(-120);
@@ -284,7 +369,14 @@ public partial class MainWindow : Window
 
     internal void ExportTo(string folder)
     {
-        Reports.Export(result ?? throw new InvalidOperationException("请先完成标定。"), folder);
+        if (data?.ImagesOnly == true)
+        {
+            var camera = FormalCamera ?? throw new InvalidOperationException("请先取得相机参数。");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(System.IO.Path.Combine(folder,"camera.json"),System.Text.Json.JsonSerializer.Serialize(camera,
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        }
+        else Reports.Export(result ?? throw new InvalidOperationException("请先完成标定。"), folder);
         Status.Text = "已导出到 " + folder;
     }
 
@@ -307,7 +399,7 @@ public partial class MainWindow : Window
         {
             if (dialog.ShowDialog(this) == true)
                 ExportTo(System.IO.Path.Combine(dialog.FolderName,
-                    (setup == Setup.EyeInHand ? "眼在手上-" : "眼在手外-") + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")));
+                    (data?.ImagesOnly == true ? "相机参数-" : setup == Setup.EyeInHand ? "眼在手上-" : "眼在手外-") + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")));
         }
         catch (Exception error) { ShowError(error); }
     }
@@ -361,7 +453,7 @@ public partial class MainWindow : Window
 
     private static void AddText(Canvas canvas, string text, Point p, Brush? color = null)
     {
-        var label = new TextBlock { Text=text, Foreground=color ?? Brushes.DarkSlateGray, FontSize=11 };
+        var label = new TextBlock { Text=text, Foreground=color ?? Brushes.DarkSlateGray, FontSize=13 };
         Canvas.SetLeft(label,p.X); Canvas.SetTop(label,p.Y);
         canvas.Children.Add(label);
     }

@@ -1,9 +1,12 @@
+#include <optional>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/objdetect/charuco_detector.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <limits>
 #include <vector>
 
 #define API extern "C" __declspec(dllexport) int __cdecl
@@ -43,15 +46,120 @@ static std::vector<Point3f> object_points(const double* xyz, int count)
     return points;
 }
 
+static void configure_detection_threads()
+{
+    // 上位机并行处理帧。限制 OpenCV 内部线程，避免两层线程争用。
+    static std::once_flag configured;
+    std::call_once(configured, [] { setNumThreads(1); });
+}
+
+static bool find_grid_corners(const Mat& gray, Size pattern, bool prefer_full_resolution,
+                              std::vector<Point2f>& marks)
+{
+    constexpr int flags = CALIB_CB_ADAPTIVE_THRESH | CALIB_CB_NORMALIZE_IMAGE;
+    // 仅估计内参时优先在原图确定点位。缩小后的初值偏离太远时，局部亚像素搜索可能收敛到其他边缘。
+    if (prefer_full_resolution && findChessboardCorners(gray, pattern, marks, flags))
+        return true;
+
+    Mat reduced;
+    resize(gray, reduced, Size(), .5, .5, INTER_AREA);
+    if (findChessboardCorners(reduced, pattern, marks, flags | CALIB_CB_FAST_CHECK))
+    {
+        // 映射像素中心，再由调用方在原图上做亚像素细化。
+        for (auto& point : marks) { point.x = point.x * 2 + .5f; point.y = point.y * 2 + .5f; }
+        return true;
+    }
+    return !prefer_full_resolution && findChessboardCorners(gray, pattern, marks, flags | CALIB_CB_FAST_CHECK);
+}
+
+// 取每格中央的九个样本，降低孤立像素与棋盘边界的影响。
+template<typename PointAt>
+static std::optional<double> cell_median(const Mat& gray, PointAt point_at)
+{
+    double samples[9];
+    for (int i = 0; i < 9; ++i)
+    {
+        const Point2f p = point_at(i);
+        if (!std::isfinite(p.x) || !std::isfinite(p.y)) return std::nullopt;
+        const int u = cvRound(p.x), v = cvRound(p.y);
+        if (u < 0 || u >= gray.cols || v < 0 || v >= gray.rows) return std::nullopt;
+        samples[i] = gray.at<unsigned char>(v,u);
+    }
+    std::nth_element(samples,samples+4,samples+9);
+    return samples[4];
+}
+
+static bool collect_full_board_cells(const Mat& gray, const std::vector<Point2f>& marks, int cols, int rows,
+                                std::vector<double> (&levels)[2])
+{
+    std::vector<Point2f> grid, centers, projected;
+    for (int y = 0; y < rows; ++y)
+        for (int x = 0; x < cols; ++x) grid.emplace_back(static_cast<float>(x), static_cast<float>(y));
+    constexpr float offsets[] = { .35f, .5f, .65f };
+    for (int y = -1; y < rows; ++y)
+        for (int x = -1; x < cols; ++x)
+            for (float dy : offsets)
+                for (float dx : offsets)
+                    centers.emplace_back(x+dx, y+dy);
+    perspectiveTransform(centers, projected, findHomography(grid, marks));
+    size_t index = 0;
+    for (int y = -1; y < rows; ++y)
+        for (int x = -1; x < cols; ++x)
+        {
+            auto median = cell_median(gray, [&](int sample) { return projected[index+sample]; });
+            if (!median) return false;
+            index += 9;
+            levels[(x+y+2)%2].push_back(*median);
+        }
+    return true;
+}
+
+static bool collect_inner_cells(const Mat& gray, const std::vector<Point2f>& marks, int cols, int rows,
+                                std::vector<double> (&levels)[2])
+{
+    // 用每格实际检出的四个角做局部插值。边缘畸变较大、外圈贴近画界时，无需向外推算。
+    constexpr float offsets[] = { .35f, .5f, .65f };
+    for (int y = 0; y+1 < rows; ++y)
+        for (int x = 0; x+1 < cols; ++x)
+        {
+            const auto* p = &marks[y*cols+x];
+            auto median = cell_median(gray, [&](int sample) {
+                const float u = offsets[sample%3], v = offsets[sample/3];
+                return (1-v)*((1-u)*p[0]+u*p[1]) + v*((1-u)*p[cols]+u*p[cols+1]);
+            });
+            if (!median) return false;
+            levels[(x+y)%2].push_back(*median);
+        }
+    return true;
+}
+
+static bool check_chessboard(const Mat& gray, std::vector<Point2f>& marks, int cols, int rows, bool camera_only)
+{
+    if (marks.size() != static_cast<size_t>(cols*rows)) return false;
+    const bool can_orient = (cols+rows)%2 != 0;
+    if (!camera_only && !can_orient) return false;
+
+    std::vector<double> levels[2];
+    const bool found = camera_only ? collect_inner_cells(gray, marks, cols, rows, levels)
+                                   : collect_full_board_cells(gray, marks, cols, rows, levels);
+    if (!found || levels[0].empty() || levels[1].empty()) return false;
+    for (auto& level : levels) std::sort(level.begin(), level.end());
+    const double contrast = levels[0][levels[0].size()/2] - levels[1][levels[1].size()/2];
+    const auto& dark = levels[contrast > 0 ? 1 : 0];
+    const auto& light = levels[contrast > 0 ? 0 : 1];
+    if (light[light.size()/10] - dark[dark.size()-1-dark.size()/10] < 15) return false;
+    // 相机内参拟合允许每帧独立的板位姿。手眼求解要求不同帧始终使用同一板坐标原点。
+    if (can_orient && contrast > 0) std::reverse(marks.begin(), marks.end());
+    return true;
+}
+
 // 1 表示成功，0 表示无有效观测，负数表示数值或处理失败。
-API he_detect(const unsigned char* pixels, int width, int height, int cols, int rows,
-              int circles, double* xy)
+static int detect_board(const unsigned char* pixels, int width, int height, int cols, int rows,
+                        int circles, bool camera_only, double* xy)
 {
     try
     {
-        // 上位机并行处理帧。限制 OpenCV 内部线程，避免两层线程争用。
-        static std::once_flag thread_configuration;
-        std::call_once(thread_configuration, [] { setNumThreads(1); });
+        configure_detection_threads();
         Mat gray(height, width, CV_8UC1, const_cast<unsigned char*>(pixels));
         std::vector<Point2f> marks;
         if (circles)
@@ -61,55 +169,10 @@ API he_detect(const unsigned char* pixels, int width, int height, int cols, int 
         }
         else
         {
-            // 小工作站棋盘只占整幅图的一部分。先尝试快速检测，再以原始分辨率精化。
-            Mat reduced;
-            resize(gray, reduced, Size(), .5, .5, INTER_AREA);
-            if (findChessboardCorners(reduced, Size(cols, rows), marks,
-                CALIB_CB_ADAPTIVE_THRESH | CALIB_CB_NORMALIZE_IMAGE | CALIB_CB_FAST_CHECK))
-            {
-                for (auto& point : marks) { point.x = point.x * 2 + .5f; point.y = point.y * 2 + .5f; }
-            }
-            else if (!findChessboardCorners(gray, Size(cols, rows), marks,
-                CALIB_CB_ADAPTIVE_THRESH | CALIB_CB_NORMALIZE_IMAGE | CALIB_CB_FAST_CHECK))
-                return 0;
+            if (!find_grid_corners(gray, Size(cols, rows), camera_only, marks)) return 0;
             cornerSubPix(gray, marks, Size(4,4), Size(-1,-1),
                          TermCriteria(TermCriteria::EPS | TermCriteria::COUNT, 35, .001));
-            // 行列一奇一偶时，黑白格的灰度极性可固定板坐标的 180° 方向。
-            // 用所有内格中心的黑白差抵抗阴影，并拒绝无法判别方向的图像。
-            if ((cols + rows) % 2 == 0) return -2;
-            std::vector<Point2f> grid, centers, projected;
-            for (int y = 0; y < rows; ++y)
-                for (int x = 0; x < cols; ++x) grid.emplace_back(static_cast<float>(x), static_cast<float>(y));
-            constexpr float offsets[] = { .35f, .5f, .65f };
-            for (int y = -1; y < rows; ++y)
-                for (int x = -1; x < cols; ++x)
-                    for (float dy : offsets)
-                        for (float dx : offsets)
-                            centers.emplace_back(x+dx, y+dy);
-            perspectiveTransform(centers, projected, findHomography(grid, marks));
-            std::vector<double> levels[2];
-            size_t index = 0;
-            for (int y = -1; y < rows; ++y)
-                for (int x = -1; x < cols; ++x)
-                {
-                    double values[9];
-                    for (double& value : values)
-                    {
-                        const auto p = projected[index++];
-                        const int u = cvRound(p.x), v = cvRound(p.y);
-                        if (u < 0 || u >= width || v < 0 || v >= height) return -2;
-                        value = gray.at<unsigned char>(v,u);
-                    }
-                    std::nth_element(values, values+4, values+9);
-                    levels[(x+y+2)%2].push_back(values[4]);
-                }
-            // 核验包括边缘在内的完整棋盘。仅检测内角点可能把背景纹理误判为标定板。
-            for (auto& level : levels) std::sort(level.begin(), level.end());
-            const double contrast = levels[0][levels[0].size()/2] - levels[1][levels[1].size()/2];
-            const auto& dark = levels[contrast > 0 ? 1 : 0];
-            const auto& light = levels[contrast > 0 ? 0 : 1];
-            if (light[light.size()/10] - dark[dark.size()-1-dark.size()/10] < 15) return -2;
-            if (contrast > 0) std::reverse(marks.begin(), marks.end());
+            if (!check_chessboard(gray, marks, cols, rows, camera_only)) return -2;
         }
         for (size_t i = 0; i < marks.size(); ++i)
         {
@@ -119,6 +182,152 @@ API he_detect(const unsigned char* pixels, int width, int height, int cols, int 
         return 1;
     }
     catch (...) { return -1; }
+}
+
+API he_detect(const unsigned char* pixels, int width, int height, int cols, int rows,
+              int circles, double* xy)
+{
+    return detect_board(pixels,width,height,cols,rows,circles,false,xy);
+}
+
+API he_detect_camera(const unsigned char* pixels, int width, int height, int cols, int rows,
+                     int circles, double* xy)
+{
+    return detect_board(pixels,width,height,cols,rows,circles,true,xy);
+}
+
+API he_detect_charuco(const unsigned char* pixels, int width, int height, int cols, int rows,
+                       double square_mm, double marker_mm, int dictionary, double* xy)
+{
+    try
+    {
+        configure_detection_threads();
+        const Mat gray(height,width,CV_8UC1,const_cast<unsigned char*>(pixels));
+        const Size inner(cols,rows);
+        std::vector<Point2f> grid;
+        if (!findChessboardCornersSB(gray,inner,grid,CALIB_CB_NORMALIZE_IMAGE))
+        {
+            if (!findChessboardCorners(gray,inner,grid,CALIB_CB_ADAPTIVE_THRESH | CALIB_CB_NORMALIZE_IMAGE))
+                return 0;
+            cornerSubPix(gray,grid,Size(4,4),Size(-1,-1),TermCriteria(TermCriteria::EPS | TermCriteria::COUNT,35,.001));
+        }
+        // 用解码标记确定物理点号，再使用检测出的完整棋盘。定位可覆盖部分标记过曝的画面。
+        const aruco::CharucoBoard board(Size(cols+1,rows+1),static_cast<float>(square_mm),
+                                       static_cast<float>(marker_mm),aruco::getPredefinedDictionary(dictionary));
+        const aruco::CharucoDetector detector(board);
+        std::vector<Point2f> anchors;
+        std::vector<int> ids;
+        detector.detectBoard(gray,anchors,ids);
+        if (ids.size() < 4 || ids.size() != anchors.size() || grid.size() != static_cast<size_t>(cols*rows))
+            return -2;
+        if (std::any_of(ids.begin(),ids.end(),[&](int id) { return id < 0 || id >= cols*rows; })) return -2;
+        auto at = [&](int index, int ordering) {
+            const int row = index/cols, col = index%cols;
+            return grid[((ordering & 1) ? rows-1-row : row)*cols + ((ordering & 2) ? cols-1-col : col)];
+        };
+        int accepted = -1;
+        for (int ordering = 0; ordering < 4; ++ordering)
+        {
+            double sum = 0;
+            for (size_t i = 0; i < ids.size(); ++i)
+            {
+                Point2f error = at(ids[i],ordering)-anchors[i];
+                sum += error.dot(error);
+            }
+            if (sum/ids.size() > 9) continue;
+            if (accepted >= 0) return -2;
+            accepted = ordering;
+        }
+        if (accepted < 0) return -2;
+        for (int i = 0; i < rows*cols; ++i)
+        {
+            const auto p = at(i,accepted);
+            xy[2*i] = p.x;
+            xy[2*i+1] = p.y;
+        }
+        return 1;
+    }
+    catch (...) { return -1; }
+}
+
+// 圆点中心向相邻圆心的中垂线采样。边缘 10% 到 90% 的过渡宽度以原图像素计。
+static double circle_edge_width(const Mat& gray, const std::vector<Point2f>& points, int cols)
+{
+    std::vector<double> widths;
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        for (int offset : {1, cols})
+        {
+            if ((offset == 1 && (i + 1) % cols == 0) || i + offset >= points.size()) continue;
+            const auto delta = points[i + offset] - points[i];
+            const double length = norm(delta);
+            const int steps = cvRound(length); // 半个中心距，采样步长约半个像素
+            if (steps < 6) continue;
+            Mat patch;
+            std::vector<float> profile;
+            for (int j = 0; j <= steps; ++j)
+            {
+                getRectSubPix(gray, Size(1, 1), points[i] + delta * (0.5f * j / steps), patch, CV_32F);
+                profile.push_back(patch.at<float>(0));
+            }
+            double contrast = profile.back() - profile.front();
+            if (std::abs(contrast) < 25) continue;
+            auto crossing = [&](double fraction) {
+                for (int j = 1; j <= steps; ++j)
+                {
+                    double left = (profile[j-1]-profile.front())/contrast;
+                    double right = (profile[j]-profile.front())/contrast;
+                    if (left < fraction && right >= fraction)
+                        return (j-1 + (fraction-left)/(right-left)) * length / (2*steps);
+                }
+                return std::numeric_limits<double>::quiet_NaN();
+            };
+            double width = crossing(.9) - crossing(.1);
+            if (std::isfinite(width) && width > 0) widths.push_back(width);
+        }
+    }
+    if (widths.size() < points.size()/2) return -1;
+    auto mid = widths.begin() + widths.size()/2;
+    std::nth_element(widths.begin(), mid, widths.end());
+    return *mid;
+}
+
+// 摄影多样性预检仅使用近似焦距与单帧平面 PnP；不调用内参标定，也不读取机器人位姿。
+API he_view_quality(const unsigned char* pixels, int width, int height, const double* xyz,
+                    const double* xy, int cols, int rows, int circles, double* metrics)
+{
+    try
+    {
+        Mat gray(height,width,CV_8UC1,const_cast<unsigned char*>(pixels));
+        auto board = object_points(xyz,cols*rows);
+        std::vector<Point2f> points;
+        Point3d center(0,0,0);
+        for (int j = 0; j < cols*rows; ++j)
+        {
+            points.emplace_back(static_cast<float>(xy[2*j]),static_cast<float>(xy[2*j+1]));
+            center += Point3d(board[j]);
+        }
+        center *= 1.0/board.size();
+        if (circles) metrics[0] = circle_edge_width(gray,points,cols);
+        else
+        {
+            double horizontal = estimateChessboardSharpness(gray,Size(cols,rows),points,.8f,false)[0];
+            double vertical = estimateChessboardSharpness(gray,Size(cols,rows),points,.8f,true)[0];
+            metrics[0] = std::max(horizontal,vertical);
+        }
+        double f = std::max(width,height);
+        Matx33d k(f,0,(width-1)*.5, 0,f,(height-1)*.5, 0,0,1), rotation;
+        Vec3d rv,t;
+        if (!solvePnP(board,points,k,noArray(),rv,t)) return 0;
+        Rodrigues(rv,rotation);
+        double nz = rotation(2,2);
+        double sign = nz < 0 ? -1 : 1;
+        metrics[1] = std::atan2(sign*rotation(0,2),std::abs(nz)) * 180/CV_PI;
+        metrics[2] = std::atan2(sign*rotation(1,2),std::abs(nz)) * 180/CV_PI;
+        metrics[3] = (rotation * Vec3d(center.x,center.y,center.z) + t)[2];
+        return metrics[3] > 0 && std::all_of(metrics,metrics+4,[](double x){return std::isfinite(x);}) ? 1 : 0;
+    }
+    catch (const cv::Exception&) { return 0; }
 }
 
 // 标定板上各点的 Z 均为 0。OpenCV 用各视图的单应初始化焦距，
@@ -156,6 +365,18 @@ API he_intrinsics_details(const double* xyz, const double* xy, int count, int fr
                   int width, int height, double* k, double* d, double* rms, double* frame_rms)
 {
     return fit_intrinsics(xyz, xy, count, frames, width, height, k, d, rms, frame_rms, 0);
+}
+
+API he_intrinsics_model(const double* xyz, const double* xy, int count, int frames,
+                        int width, int height, int radial, int tangential, double* k,
+                        double* d, double* rms, double* frame_rms)
+{
+    if (radial < 0 || radial > 3 || (tangential != 0 && tangential != 2)) return -1;
+    int flags = tangential == 0 ? CALIB_ZERO_TANGENT_DIST : 0;
+    if (radial < 3) flags |= CALIB_FIX_K3;
+    if (radial < 2) flags |= CALIB_FIX_K2;
+    if (radial < 1) flags |= CALIB_FIX_K1;
+    return fit_intrinsics(xyz,xy,count,frames,width,height,k,d,rms,frame_rms,flags);
 }
 
 // 供精度对照使用。固定六次径向项 k3 为零，减小边缘采样不足时的拟合自由度。
@@ -223,6 +444,45 @@ API he_undistort(const unsigned char* pixels, int width, int height,
         Mat target(height, width, CV_8UC4, output);
         undistort(source, target, Matx33d(k), Vec<double,8>(d));
         return 1;
+    }
+    catch (...) { return -1; }
+}
+
+// 每行和每列分别拟合一条直线。合并所有角点的垂直距离，每点分别在行、列中各统计一次。
+static double grid_line_rms(const std::vector<Point2f>& points, int cols, int rows)
+{
+    double sum = 0;
+    auto add_line = [&](int first, int stride, int length) {
+        std::vector<Point2f> line;
+        for (int j = 0; j < length; ++j) line.push_back(points[first + j*stride]);
+        Vec4f fit;
+        fitLine(line,fit,DIST_L2,0,.01,.01);
+        for (const auto& p : line)
+        {
+            double error = (p.x-fit[2])*fit[1] - (p.y-fit[3])*fit[0];
+            sum += error*error;
+        }
+    };
+    for (int row = 0; row < rows; ++row) add_line(row*cols,1,cols);
+    for (int col = 0; col < cols; ++col) add_line(col,cols,rows);
+    return std::sqrt(sum/(2.0*points.size()));
+}
+
+API he_grid_straightness(const double* xy, int cols, int rows, const double* k, const double* d,
+                        double* raw_rms, double* corrected_rms)
+{
+    try
+    {
+        if (!xy || !k || !d || !raw_rms || !corrected_rms || cols < 3 || rows < 3 || cols > 40 || rows > 40)
+            return 0;
+        std::vector<Point2f> raw, corrected;
+        for (int j = 0; j < cols*rows; ++j)
+            raw.emplace_back(static_cast<float>(xy[2*j]),static_cast<float>(xy[2*j+1]));
+        // P=K 与预览图使用相同的输出像素坐标。校正后重新拟合直线，允许其位置和方向变化。
+        undistortPoints(raw,corrected,Matx33d(k),Vec<double,8>(d),noArray(),Matx33d(k));
+        *raw_rms = grid_line_rms(raw,cols,rows);
+        *corrected_rms = grid_line_rms(corrected,cols,rows);
+        return std::isfinite(*raw_rms) && std::isfinite(*corrected_rms) ? 1 : 0;
     }
     catch (...) { return -1; }
 }

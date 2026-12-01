@@ -8,12 +8,20 @@ namespace HandEyes;
 
 internal enum Setup { EyeInHand, EyeToHand }
 internal enum PoseFormat { Matrix, Euler, RotationVector }
-internal record Board(int Columns, int Rows, double SpacingMm, bool Circles)
+internal record CharucoSpec(double MarkerMm, int Dictionary);
+
+internal record Board(int Columns, int Rows, double SpacingMm, bool Circles, bool UnitSquares = false,
+    CharucoSpec? Charuco = null)
 {
+    internal static readonly Board Kuka = new(28,17,20,false);
+    internal static readonly Board RosIndustrial = new(4,6,36.195,false,Charuco:new(18.256,10));
     public int Count => Columns * Rows;
-    public string Description => Circles
-        ? $"非对称圆点板 · 每排 {Columns} 个圆心 × {Rows} 排 = {Count} 点，同排中心距 {SpacingMm:G} mm"
-        : $"棋盘格 · {Columns} × {Rows} 个内角点（{Columns+1} × {Rows+1} 个方格），格长 {SpacingMm:G} mm";
+    public string Description => Charuco != null
+        ? $"ChArUco · {Columns} × {Rows} 个内角点，格长 {SpacingMm:G} mm · 标记边长 {Charuco.MarkerMm:G} mm"
+        : Circles
+            ? $"非对称圆点板 · 每排 {Columns} 个圆心 × {Rows} 排 = {Count} 点，同排中心距 {SpacingMm:G} mm"
+            : $"棋盘格 · {Columns} × {Rows} 个内角点（{Columns+1} × {Rows+1} 个方格），" +
+              (UnitSquares ? "以一个方格为长度单位" : $"格长 {SpacingMm:G} mm");
     public double[] Points => Enumerable.Range(0, Count).SelectMany(i =>
     {
         int x = i % Columns, y = i / Columns;
@@ -24,56 +32,70 @@ internal record Board(int Columns, int Rows, double SpacingMm, bool Circles)
 }
 internal record Camera(int Width, int Height, double[] K, double[] D);
 internal record PoseInput(string File, string Record, string Convention);
-internal record Frame(string Id, string Image, double[] Robot, string? Marks = null, PoseInput? Input = null);
+internal record Frame(string Id, string Image, double[]? BaseFromEnd, string? Marks = null,
+    PoseInput? Input = null, bool CameraHoldout = false)
+{
+    public double[] Robot => BaseFromEnd ?? throw new InvalidOperationException("这张图没有机器人位姿。");
+}
 internal record Dataset(string Name, string Source, Board Board, Camera? Camera,
     List<Frame> Frames, List<string> Issues, double[]? Reference = null, List<Frame>? Independent = null,
-    string? CameraFile = null);
+    string? CameraFile = null, bool ImagesOnly = false, RobotFrames? ToolFrames = null)
+{
+    public string EndName => ToolFrames?.EndName ?? "末端";
+}
 internal record ImportOptions(Board Board, PoseFormat Format, bool Metres, bool Degrees, bool Invert,
-    string Order, bool IntrinsicEuler, string? CameraPath);
+    string Order, bool IntrinsicEuler, string? CameraPath, bool ImagesOnly = false, RobotFrames? ToolFrames = null,
+    string? ValidationFolder = null);
+
+internal enum RecordedEnd { Unspecified, Flange, Tcp }
+
+// FlangeFromTool 把 TCP 坐标变换到法兰。控制器记录 TCP 且偏置已知时，先统一到法兰再求解。
+internal record RobotFrames(RecordedEnd Recorded, double[]? FlangeFromTool)
+{
+    public string EndName => Recorded == RecordedEnd.Flange || FlangeFromTool != null ? "法兰" :
+        Recorded == RecordedEnd.Tcp ? "TCP" : "末端";
+    public string EndKey => EndName switch { "法兰" => "flange", "TCP" => "tool", _ => "end_effector" };
+    public double[] Normalize(double[] baseFromRecorded) => Recorded == RecordedEnd.Tcp && FlangeFromTool != null
+        ? Geometry.Multiply(baseFromRecorded,Geometry.Inverse(FlangeFromTool)) : baseFromRecorded;
+    public double[]? ToolFromMounted(double[] endFromMounted) => FlangeFromTool == null ? null :
+        Geometry.Multiply(Geometry.Inverse(FlangeFromTool),endFromMounted);
+}
 
 internal static partial class Datasets
 {
-    public static string SampleRoot()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
-            if (Directory.Exists(Path.Combine(dir.FullName, "data", "koide")))
-                return Path.Combine(dir.FullName, "data");
-        throw new DirectoryNotFoundException("未找到离线样例目录 data。请在工作区或交付目录内运行。");
-    }
-
     public static Dataset Sample(Setup setup)
     {
-        string root = SampleRoot();
-        var issues = new List<string>();
-        if (setup == Setup.EyeInHand)
+        string name = setup == Setup.EyeInHand ? "KUKA-1" : "ROS-Industrial-ChArUco";
+        var board = setup == Setup.EyeInHand ? Board.Kuka : Board.RosIndustrial;
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var folder = Path.Combine(root, "koide", "st_handeye_eval");
-            var frames = PairFolders(Path.Combine(folder, "calib_test"), Path.Combine(folder, "calib_test"), true, issues);
-            var validation = Path.Combine(folder, "spirit_reconst");
-            var independent = PairFolders(validation, validation, true, issues)
-                .Select(f => f with { Marks = Path.Combine(validation, f.Id + "_points.csv") }).ToList();
-            return new("Koide–Menegatti 2019 · UR5 / Flea3", "https://researchdata.cab.unipd.it/122/",
-                new(4, 11, 32, true), ReadCamera(Path.Combine(folder, "camera_info.yaml")), frames, issues,
-                Independent: independent, CameraFile: Path.Combine(folder, "camera_info.yaml"));
+            string folder = Path.Combine(dir.FullName,"data","import-examples",name);
+            if (!Directory.Exists(folder)) continue;
+            var sample = Import(Path.Combine(folder,"images"),Path.Combine(folder,"poses.csv"),
+                new(board,PoseFormat.Matrix,Metres:true,Degrees:false,Invert:false,
+                    Order:"XYZ",IntrinsicEuler:false,CameraPath:null));
+            return setup == Setup.EyeInHand ? sample with
+            {
+                Name = "RWHE-Calib · KUKA KR16L6-2 / Basler · 眼在手上",
+                Source = "https://github.com/ihtishamaliktk/RWHE-Calib/tree/610a412fdfe32850cc619359f121a2b063563a3e/Datasets/kuka_1"
+            } : sample with
+            {
+                Name = "ROS-Industrial · AVT Mako / ChArUco · 眼在手外",
+                Source = "https://github.com/ros-industrial/industrial_calibration/tree/c275104eef312ec5a5e07d4e228d6e9e1038f1e4/examples/data/test_set_charuco"
+            };
         }
-        var metric = Path.Combine(root, "metric");
-        var camera = Path.Combine(metric, "camera1");
-        var observations = PairFolders(Path.Combine(camera, "image"), Path.Combine(camera, "pose"), false, issues);
-        string refPath = Directory.EnumerateFiles(Path.Combine(metric, "GT"), "*.csv")
-            .FirstOrDefault(p => Regex.IsMatch(Path.GetFileNameWithoutExtension(p), @"(?:camera|cam)[ _-]*0?1$", RegexOptions.IgnoreCase))
-            ?? throw new InvalidDataException("METRIC 缺少 Camera 1 对应的参考外参。");
-        var rawReference = File.ReadAllLines(refPath).SelectMany(Numbers).ToArray();
-        // 作者提供的参考矩阵略偏离 SO(3)。校验偏差上限后将旋转归一化，平移仍使用作者原值。
-        Geometry.CheckPose(rawReference, 1e-3);
-        for (int i = 3; i < 12; i += 4) rawReference[i] *= 1000;
-        var reference = Geometry.Average([rawReference]);
-        return new("METRIC v1.1 · Kinect V2 / 小工作站 / Camera 1", "https://zenodo.org/records/7976757",
-            new(4, 3, 50, false), ReadCamera(Path.Combine(camera, "intrinsic_pars_file.yaml")),
-            observations, issues, reference, CameraFile: Path.Combine(camera, "intrinsic_pars_file.yaml"));
+        throw new DirectoryNotFoundException($"未找到样例 data/import-examples/{name}。请在工作区或交付目录内运行。");
     }
 
     public static Dataset Import(string folder, string csvPath, ImportOptions options)
     {
+        if (options.ImagesOnly) return ImportImages(folder,options);
+        if (options.ToolFrames?.FlangeFromTool is {} offset)
+        {
+            Geometry.CheckPose(offset);
+            if (options.ToolFrames.Recorded == RecordedEnd.Unspecified)
+                throw new InvalidDataException("设置工具偏置时请选择 CSV 记录的是法兰还是 TCP。");
+        }
         var poses = new Dictionary<string, (double[] Matrix, PoseInput Input)>(StringComparer.OrdinalIgnoreCase);
         var duplicates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var issues = new List<string>();
@@ -100,14 +122,19 @@ internal static partial class Datasets
                     : ReadSix(values, options);
                 var length = options.Metres ? "米" : "毫米";
                 var angle = options.Degrees ? "度" : "弧度";
-                var direction = options.Invert ? "基座 → 末端，已取逆" : "末端 → 基座";
+                var recorded = options.ToolFrames?.Recorded switch
+                {
+                    RecordedEnd.Flange => "法兰", RecordedEnd.Tcp => "TCP", _ => "末端"
+                };
+                var direction = options.Invert ? $"基座 → {recorded}，已取逆" : $"{recorded} → 基座";
                 var representation = options.Format switch
                 {
                     PoseFormat.Euler => $"欧拉角 {options.Order} {(options.IntrinsicEuler ? "内旋" : "外旋")}（{angle}）",
                     PoseFormat.RotationVector => $"旋转向量（{angle}）",
                     _ => "行优先 4×4 矩阵"
                 };
-                poses.Add(id, (matrix, new(csvPath, lines[i], $"第 {i+1} 行 · {representation} · 平移{length} · {direction}")));
+                poses.Add(id, (options.ToolFrames?.Normalize(matrix) ?? matrix,
+                    new(csvPath, lines[i], $"第 {i+1} 行 · {representation} · 平移{length} · {direction}")));
             }
             catch (Exception e) when (e is InvalidDataException or FormatException or OverflowException)
             {
@@ -117,36 +144,25 @@ internal static partial class Datasets
         var images = Directory.EnumerateFiles(folder).Where(IsImage);
         return new(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)), "用户导入",
             options.Board, options.CameraPath is null ? null : ReadCamera(options.CameraPath),
-            Pair(images, p => Path.GetFileNameWithoutExtension(p), poses, issues), issues, CameraFile: options.CameraPath);
+            Pair(images, p => Path.GetFileNameWithoutExtension(p), poses, issues), issues, CameraFile: options.CameraPath,
+            ToolFrames: options.ToolFrames);
     }
 
-    private static List<Frame> PairFolders(string imageFolder, string poseFolder, bool koide, List<string> issues)
+    private static Dataset ImportImages(string folder, ImportOptions options)
     {
-        var poses = new Dictionary<string, (double[] Matrix, PoseInput Input)>(StringComparer.OrdinalIgnoreCase);
-        var duplicateIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in Directory.EnumerateFiles(poseFolder, koide ? "*_pose.csv" : "*.csv"))
+        static List<Frame> ReadGroup(string path, bool heldOut)
         {
-            var id = Path.GetFileNameWithoutExtension(path);
-            if (koide) id = id[..^5];
-            if (!duplicateIds.Add(id))
-            {
-                poses.Remove(id);
-                issues.Add($"{id}：位姿 ID 重复，已排除。");
-                continue;
-            }
-            try
-            {
-                var lines = File.ReadAllLines(path);
-                poses[id] = (ReadMatrix(lines.SelectMany(Numbers).ToArray(), true, false),
-                    new(path, string.Join(Environment.NewLine, lines), "原始 4×4 矩阵 · 末端 → 基座 · 平移单位米"));
-            }
-            catch (Exception e) when (e is InvalidDataException or FormatException)
-            { issues.Add($"{id}：{e.Message}"); }
+            var group = Directory.EnumerateFiles(path).Where(IsImage).Order(StringComparer.OrdinalIgnoreCase)
+                .Select(p => new Frame(Path.GetFileNameWithoutExtension(p),p,null,CameraHoldout:heldOut)).ToList();
+            if (group.Count == 0) throw new InvalidDataException($"目录中没有支持的图像：{path}");
+            return group;
         }
-        var images = Directory.EnumerateFiles(imageFolder).Where(p => koide
-            ? p.EndsWith("_image.jpg", StringComparison.OrdinalIgnoreCase) : IsImage(p));
-        return Pair(images, p => koide ? Path.GetFileNameWithoutExtension(p)[..^6] : Path.GetFileNameWithoutExtension(p),
-            poses, issues);
+        var frames = ReadGroup(folder,false);
+        if (options.ValidationFolder is {} validation) frames.AddRange(ReadGroup(validation,true));
+        if (frames.DistinctBy(f => f.Id,StringComparer.OrdinalIgnoreCase).Count() != frames.Count)
+            throw new InvalidDataException("标定图与留出图须使用不同照片，每张图像的文件主名须唯一。");
+        return new(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)),"用户导入",options.Board,
+            options.CameraPath is {} path ? ReadCamera(path) : null,frames,[],CameraFile:options.CameraPath,ImagesOnly:true);
     }
 
     private static List<Frame> Pair(IEnumerable<string> images, Func<string, string> imageId,
@@ -189,7 +205,8 @@ internal static partial class Datasets
                 .Select(key => Scalar(body,key)).ToArray()));
     }
 
-    private static Camera ValidateCamera(Camera c)
+    // 文件和标定求解都应输出同一针孔模型，进入原生投影前统一补齐八个畸变系数。
+    internal static Camera ValidateCamera(Camera c)
     {
         if (c.Width < 1 || c.Height < 1 || c.K is not { Length: 9 } ||
             c.D is null || c.D.Length is not (0 or 4 or 5 or 8) ||
@@ -253,12 +270,10 @@ internal static partial class Datasets
         return bitmap;
     }
 
-    public static byte[] Gray(BitmapSource image)
+    public static void CopyGray(BitmapSource image, byte[] pixels)
     {
         var gray = new FormatConvertedBitmap(image, PixelFormats.Gray8, null, 0);
-        var pixels = new byte[checked(image.PixelWidth * image.PixelHeight)];
         gray.CopyPixels(pixels, image.PixelWidth, 0);
-        return pixels;
     }
 }
 

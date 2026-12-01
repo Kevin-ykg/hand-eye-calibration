@@ -6,6 +6,8 @@ using System.Windows.Media.Imaging;
 
 namespace HandEyes;
 
+internal readonly record struct PhotoPixel(int U, int V, byte R, byte G, byte B, string Caption);
+
 public sealed class PhotoViewport : FrameworkElement
 {
     private static readonly Brush Ink = new SolidColorBrush(Color.FromRgb(16, 34, 45));
@@ -13,6 +15,8 @@ public sealed class PhotoViewport : FrameworkElement
     private static readonly Brush Reprojected = Brushes.DeepSkyBlue;
     private static readonly Brush Predicted = Brushes.Orange;
     private BitmapSource? image, leftComparison, rightComparison;
+    private BitmapSource? pixelSource, pixelBgra;
+    private readonly byte[] pixelBytes = new byte[4];
     private double[]? measured, fit, predicted, axes;
     private Point? principal, comparisonPrincipal;
     private string leftLabel = "", rightLabel = "";
@@ -25,6 +29,7 @@ public sealed class PhotoViewport : FrameworkElement
 
     internal event Action<int>? PointPicked;
     internal event Action? ViewChanged;
+    internal event Action? PixelPositionChanged;
     internal double PixelScale => scale * VisualTreeHelper.GetDpi(this).DpiScaleX;
     internal int SelectedPoint => selected;
 
@@ -38,6 +43,7 @@ public sealed class PhotoViewport : FrameworkElement
     {
         if (ReferenceEquals(image, source)) return;
         image = source;
+        (pixelSource,pixelBgra) = (null,null);
         Fit();
     }
 
@@ -46,7 +52,11 @@ public sealed class PhotoViewport : FrameworkElement
         bool resize = (rightComparison == null) != (right == null);
         (leftComparison, rightComparison, leftLabel, rightLabel) = (left, right, leftCaption, rightCaption);
         if (resize) Fit();
-        else InvalidateVisual();
+        else
+        {
+            InvalidateVisual();
+            PixelPositionChanged?.Invoke();
+        }
     }
 
     internal void ShowOverlays(double[]? observed, double[]? pnp, double[]? chain, double[]? boardAxes,
@@ -138,6 +148,7 @@ public sealed class PhotoViewport : FrameworkElement
             ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
         InvalidateVisual();
         ViewChanged?.Invoke();
+        PixelPositionChanged?.Invoke();
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
@@ -171,10 +182,18 @@ public sealed class PhotoViewport : FrameworkElement
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (pressed is not {} start || lastDrag is not {} last) return;
         Point next = e.GetPosition(this);
+        if (pressed is not {} start || lastDrag is not {} last)
+        {
+            PixelPositionChanged?.Invoke();
+            return;
+        }
         dragging |= (next-start).Length >= SystemParameters.MinimumHorizontalDragDistance;
-        if (!dragging) return;
+        if (!dragging)
+        {
+            PixelPositionChanged?.Invoke();
+            return;
+        }
         PanBy(next-last);
         lastDrag = next;
     }
@@ -226,6 +245,29 @@ public sealed class PhotoViewport : FrameworkElement
 
     internal Point DisplayPosition(Point uv) => ViewAt(uv, PaneCenter(0));
     internal Point ImagePosition(Point cursor) => ImageAt(cursor);
+
+    internal PhotoPixel? ReadPixel(Point cursor)
+    {
+        if (!new Rect(RenderSize).Contains(cursor)) return null;
+        bool isRight = rightComparison != null && cursor.X >= PaneWidth;
+        var source = isRight ? rightComparison : leftComparison ?? image;
+        if (source == null) return null;
+        var point = ImageAt(cursor);
+        // 显示变换以像素中心为整数，取当前像素的格子范围，排除视口留白。
+        int u = (int)Math.Floor(point.X+.5), v = (int)Math.Floor(point.Y+.5);
+        if ((uint)u >= (uint)source.PixelWidth || (uint)v >= (uint)source.PixelHeight) return null;
+        if (!ReferenceEquals(source,pixelSource))
+        {
+            pixelBgra = source.Format == PixelFormats.Bgra32 ? source :
+                new FormatConvertedBitmap(source,PixelFormats.Bgra32,null,0);
+            pixelSource = source;
+        }
+        // 只读取一个像素。采样来源是该侧图像本身，不包含缩放插值和叠加标记。
+        pixelBgra!.CopyPixels(new Int32Rect(u,v,1,1),pixelBytes,4,0);
+        string caption = isRight ? rightLabel : rightComparison == null ? "原图" : leftLabel;
+        return new(u,v,pixelBytes[2],pixelBytes[1],pixelBytes[0],caption);
+    }
+
     private static Point Pixel(double[] xy, int index) => new(xy[2*index], xy[2*index+1]);
 
     protected override void OnRender(DrawingContext dc)

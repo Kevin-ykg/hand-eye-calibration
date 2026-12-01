@@ -164,11 +164,14 @@ public partial class MainWindow
             static Point3D Offset(double[] pose) => new(pose[3],pose[7],pose[11]);
             foreach (var frame in data?.Frames ?? [])
             {
-                bases.Add(Offset(frame.Robot));
+                if (frame.BaseFromEnd is not {} baseFromEnd) continue;
+                bases.Add(Offset(baseFromEnd));
+                if (data?.ToolFrames?.FlangeFromTool is {} offset)
+                    bases.Add(Offset(Geometry.Multiply(baseFromEnd,offset)));
                 if (handEye is not {} fit) continue;
                 bool onHand = setup == Setup.EyeInHand;
-                var camera = onHand ? Geometry.Multiply(frame.Robot,fit.Extrinsic) : fit.Extrinsic;
-                var board = onHand ? fit.BoardMount : Geometry.Multiply(frame.Robot,fit.BoardMount);
+                var camera = onHand ? Geometry.Multiply(baseFromEnd,fit.Extrinsic) : fit.Extrinsic;
+                var board = onHand ? fit.BoardMount : Geometry.Multiply(baseFromEnd,fit.BoardMount);
                 bases.Add(Offset(camera));
                 bases.Add(Offset(board));
             }
@@ -212,14 +215,16 @@ public partial class MainWindow
             systems.Add(new("法兰", links[6], linkChoice == 6));
             systems.Add(new("工具", links[7], linkChoice == 6, Brushes.Teal));
         }
-        else if (Selected is {} obs)
+        else if (Selected is {} obs && obs.Frame.BaseFromEnd is {} baseFromRobot)
         {
             var matrices = Current == Lesson.HandEye ? HandEyeMatrices(obs) : [];
             var selected = matrices.Count > matrixChoice ? matrices[matrixChoice] : null;
             bool Highlight(string name) => selected != null && (selected.From == name || selected.To == name);
-            var baseFromRobot = obs.Frame.Robot;
+            var endName = data!.EndName;
             systems.Add(new("基座",Geometry.Identity(),Highlight("基座")));
-            systems.Add(new("末端",baseFromRobot,Highlight("末端")));
+            systems.Add(new(endName,baseFromRobot,Highlight(endName)));
+            if (data.ToolFrames?.FlangeFromTool is {} offset)
+                systems.Add(new("TCP",Geometry.Multiply(baseFromRobot,offset),Highlight("TCP"),Brushes.Teal));
             if (handEye is {} fit)
             {
                 bool onHand = setup == Setup.EyeInHand;

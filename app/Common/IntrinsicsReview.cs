@@ -8,12 +8,14 @@ internal record IntrinsicsReview(IntrinsicsFit FiveTerms, IntrinsicsFit Selected
 {
     public bool Reduced => !ReferenceEquals(Selected, FiveTerms);
 
-    internal static IntrinsicsReview Calculate(Board board, Detections detections, Camera? reference)
+    internal static IntrinsicsReview Calculate(Board board, Detections detections, Camera? reference, DistortionFit? requested = null)
     {
-        var full = Calibration.EstimateCamera(board, detections);
+        var full = Calibration.EstimateCamera(board, detections, requested);
         var selected = full;
         if (MinimumRadialSlope(full.Camera) <= 0)
         {
+            if (requested != null)
+                throw new InvalidDataException("所选畸变模型在画幅内发生径向折返。请减少径向项或补拍边缘图像后重新估计。");
             selected = Calibration.EstimateCamera(board, detections, DistortionFit.RadialK1);
             if (MinimumRadialSlope(selected.Camera) <= 0)
                 throw new InvalidDataException("两种内参试算都在画幅内发生径向折返。请补拍边缘与不同倾角的视图，或加载独立标定的内参。");

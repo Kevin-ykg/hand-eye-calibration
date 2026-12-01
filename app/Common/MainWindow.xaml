@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:HandEyes"
         Title="手眼标定" Width="1440" Height="920" MinWidth="800" MinHeight="480"
-        Icon="HandEyes.ico" Background="#E8F0F3" FontFamily="Microsoft YaHei UI" FontSize="13"
+        Icon="HandEyes.ico" Background="#E8F0F3" FontFamily="Microsoft YaHei UI" FontSize="15"
         WindowStartupLocation="Manual" UseLayoutRounding="True" SizeChanged="WindowSizeChanged">
   <Window.Resources>
     <Style TargetType="Button">
@@ -31,6 +31,26 @@
       </Setter>
     </Style>
     <Style TargetType="TextBlock"><Setter Property="Foreground" Value="#173246"/></Style>
+    <Style TargetType="GridSplitter">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="ResizeBehavior" Value="PreviousAndNext"/>
+      <Setter Property="ShowsPreview" Value="True"/>
+      <Setter Property="KeyboardIncrement" Value="12"/>
+      <Setter Property="Template">
+        <Setter.Value><ControlTemplate TargetType="GridSplitter">
+          <Grid Background="{TemplateBinding Background}">
+            <Border x:Name="Grip" Width="3" Height="38" CornerRadius="2" Background="#7894A2" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="ResizeDirection" Value="Rows"><Setter TargetName="Grip" Property="Width" Value="38"/><Setter TargetName="Grip" Property="Height" Value="3"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#007F85"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Grip" Property="Background" Value="#007F85"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="Pane" TargetType="Border">
       <Setter Property="Background" Value="White"/>
       <Setter Property="BorderBrush" Value="#D8E2EA"/>
@@ -56,6 +76,7 @@
                 <Setter TargetName="Step" Property="BorderBrush" Value="#008681"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
               </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Step" Property="Opacity" Value=".42"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -72,8 +93,8 @@
         <GradientStop Color="#0D2538" Offset="0"/><GradientStop Color="#154B58" Offset="1"/>
       </LinearGradientBrush></Border.Background>
       <DockPanel>
-        <TextBlock x:Name="Direction" DockPanel.Dock="Right" Foreground="#BDDBE6" VerticalAlignment="Center"/>
-        <TextBlock x:Name="Heading" Foreground="White" FontSize="23" FontWeight="Bold" VerticalAlignment="Center"/>
+        <local:CopyText x:Name="Direction" DockPanel.Dock="Right" Foreground="#BDDBE6" VerticalAlignment="Center"/>
+        <local:CopyText x:Name="Heading" Foreground="White" FontSize="23" FontWeight="Bold" VerticalAlignment="Center"/>
       </DockPanel>
     </Border>
     <DockPanel Grid.Row="1" Margin="14,0" VerticalAlignment="Center">
@@ -84,8 +105,8 @@
                 ToolTip="完成五步计算并定位首张有效留出帧" Click="RunClicked" IsEnabled="False"/>
         <Button x:Name="ExportButton" Content="导出结果" Click="ExportClicked" IsEnabled="False"/>
       </StackPanel>
-      <TextBlock x:Name="DatasetTitle" Foreground="#456779" VerticalAlignment="Center" HorizontalAlignment="Right"
-                 TextTrimming="CharacterEllipsis" Text="选择一个数据集开始"/>
+      <local:CopyText x:Name="DatasetTitle" Foreground="#456779" VerticalAlignment="Center" HorizontalAlignment="Right"
+                 Text="选择一个数据集开始"/>
     </DockPanel>
     <Grid Grid.Row="2" Margin="14,0,14,8">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -102,23 +123,23 @@
               Background="#C6EEE3" BorderBrush="#89CBBB" Click="NextClicked" IsEnabled="False"/>
     </Grid>
     <Grid Grid.Row="3" Margin="14,0">
-      <Grid.ColumnDefinitions><ColumnDefinition x:Name="FrameColumn" Width="231"/><ColumnDefinition Width="9"/>
-        <ColumnDefinition Width="*"/><ColumnDefinition Width="9"/><ColumnDefinition x:Name="InspectorColumn" Width="372"/></Grid.ColumnDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition x:Name="FrameColumn" Width="16*" MinWidth="116"/><ColumnDefinition Width="9"/>
+        <ColumnDefinition Width="51*" MinWidth="165"/><ColumnDefinition Width="9"/><ColumnDefinition x:Name="InspectorColumn" Width="33*" MinWidth="248"/></Grid.ColumnDefinitions>
       <Border Style="{StaticResource Pane}" Padding="9">
         <Grid>
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <DockPanel Margin="2,1,0,8">
             <Button x:Name="WorstButton" Content="最大像素误差" Click="WorstClicked" IsEnabled="False"
-                    HorizontalAlignment="Right" DockPanel.Dock="Right" Margin="2,0,0,0" Padding="5,1" FontSize="11"/>
+                    HorizontalAlignment="Right" DockPanel.Dock="Right" Margin="2,0,0,0" Padding="5,1" FontSize="13"/>
             <TextBlock Text="实拍帧" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
           </DockPanel>
           <DataGrid x:Name="FrameTable" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
                     SelectionChanged="FrameChanged" EnableRowVirtualization="True" GridLinesVisibility="Horizontal"
                     HorizontalGridLinesBrush="#E8EFF4" AlternatingRowBackground="#F5F8FA" BorderThickness="0"
-                    HeadersVisibility="Column" RowHeight="30" Background="White" Foreground="#233C4B"
+                    HeadersVisibility="Column" RowHeight="33" Background="White" Foreground="#233C4B"
                     CanUserAddRows="False" CanUserResizeRows="False">
             <DataGrid.Columns>
-              <DataGridTextColumn Header="帧" Binding="{Binding Frame.Id}" Width="43"/>
+              <DataGridTextColumn Header="帧" Binding="{Binding Frame.Id}" Width="*" MinWidth="43"/>
               <DataGridTextColumn Header="分组" Binding="{Binding Group}" Width="43"/>
               <DataGridTextColumn Header="像素" Binding="{Binding Pixels, StringFormat=0.00}" Width="57"/>
               <DataGridTextColumn Header="角度" Binding="{Binding Degrees, StringFormat=0.00}" Width="54"/>
@@ -129,33 +150,40 @@
           </Expander>
         </Grid>
       </Border>
+      <GridSplitter Grid.Column="1" ResizeDirection="Columns" ToolTip="调整帧列表与图像区宽度"/>
       <Grid Grid.Column="2">
-        <Grid.RowDefinitions><RowDefinition Height="3*"/><RowDefinition Height="9"/><RowDefinition Height="2*"/></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="3*" MinHeight="96"/><RowDefinition Height="9"/><RowDefinition Height="2*" MinHeight="66"/></Grid.RowDefinitions>
         <Border Style="{StaticResource Pane}">
           <Grid>
             <Grid.RowDefinitions><RowDefinition Height="35"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <DockPanel Margin="9,0">
               <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
               <Button Content="−" Click="ZoomOutClicked" ToolTip="以视图中心缩小" AutomationProperties.Name="缩小图像" Padding="6,1"/>
-                <TextBlock x:Name="ZoomLevel" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="#496879"/>
+                <local:CopyText x:Name="ZoomLevel" FontSize="14" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="#496879"/>
                 <Button Content="+" Click="ZoomInClicked" ToolTip="以视图中心放大，查看原始像素" AutomationProperties.Name="放大图像" Padding="6,1"/>
                 <Button Content="1:1" ToolTip="原图像素 1:1" Click="ActualPixelsClicked" Padding="5,1"/>
                 <Button Content="适应窗口" Click="FitClicked" Padding="5,1" Margin="0"/>
               </StackPanel>
-              <TextBlock x:Name="PreviewInfo" Text="实拍图像" FontWeight="SemiBold"
-                         VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+              <local:CopyText x:Name="PreviewInfo" Text="实拍图像" FontWeight="SemiBold"
+                         VerticalAlignment="Center" Margin="0,0,8,0"/>
             </DockPanel>
             <local:PhotoViewport x:Name="Photo" Grid.Row="1" AutomationProperties.Name="实拍图像和标定点"/>
-            <DockPanel Grid.Row="2" Margin="9,5">
-              <TextBlock x:Name="PhotoHint" Text="滚轮缩放 · 左键拖动 · 双击复位" DockPanel.Dock="Right" Foreground="#587485" VerticalAlignment="Center" FontSize="11"/>
+            <StackPanel Grid.Row="2" Margin="9,3">
               <WrapPanel x:Name="Layers" VerticalAlignment="Center">
-                <CheckBox x:Name="DetectedLayer" Content="绿点 · 检测" Click="LayerClicked" Margin="0,0,9,0" FontSize="11"/>
-                <CheckBox x:Name="PnpLayer" Content="蓝十字 · PnP" Click="LayerClicked" Margin="0,0,9,0" FontSize="11"/>
-                <CheckBox x:Name="PredictionLayer" Content="橙圈 · 手眼预测" Click="LayerClicked" FontSize="11"/>
+                <CheckBox x:Name="DetectedLayer" Content="绿点 · 检测" Click="LayerClicked" Margin="0,0,9,0" FontSize="13"/>
+                <CheckBox x:Name="PnpLayer" Content="蓝十字 · PnP" Click="LayerClicked" Margin="0,0,9,0" FontSize="13"/>
+                <CheckBox x:Name="PredictionLayer" Content="橙圈 · 手眼预测" Click="LayerClicked" FontSize="13"/>
               </WrapPanel>
-            </DockPanel>
+              <Grid Height="21">
+                <TextBlock x:Name="PixelReadout" Visibility="Collapsed" Foreground="#086E74"
+                           FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <local:CopyText x:Name="PhotoHint" Text="滚轮缩放 · 拖动平移 · Ctrl 取像素" Foreground="#587485"
+                                HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="13"/>
+              </Grid>
+            </StackPanel>
           </Grid>
         </Border>
+        <GridSplitter Grid.Row="1" ResizeDirection="Rows" ToolTip="调整图像与下方视图区高度"/>
         <Border Grid.Row="2" Style="{StaticResource Pane}" Padding="8">
           <Grid>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -163,7 +191,7 @@
               <CheckBox x:Name="ShowChart" Content="误差图" DockPanel.Dock="Right" Click="ChartToggleClicked" Visibility="Collapsed" VerticalAlignment="Center"/>
               <Button x:Name="ResetSceneView" Content="复位视角" DockPanel.Dock="Right" Click="SceneResetClicked"
                       ToolTip="恢复当前视图的位置、角度和比例，也可双击图面" Padding="4,1"/>
-              <TextBlock x:Name="SceneTitle" Text="三维坐标" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+              <local:CopyText x:Name="SceneTitle" Text="三维坐标" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>
             <Canvas x:Name="Scene" Grid.Row="1" Background="#F3F7F9" ClipToBounds="True" SizeChanged="SceneResized"
                     MouseDown="SceneDown" MouseMove="SceneMove" MouseUp="SceneUp" MouseWheel="SceneWheel"
@@ -173,22 +201,24 @@
           </Grid>
         </Border>
       </Grid>
-      <Border Grid.Column="4" Style="{StaticResource Pane}">
+      <GridSplitter Grid.Column="3" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="Transparent"
+                    ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" ShowsPreview="True" ToolTip="拖动调整阅读区宽度" />
+      <Border Grid.Column="4" TextElement.FontSize="16" Style="{StaticResource Pane}">
         <Grid>
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-          <StackPanel Margin="13,10,13,6">
-            <TextBlock x:Name="LessonTitle" FontSize="18" FontWeight="Bold"/>
-            <TextBlock x:Name="LessonIntro" TextWrapping="Wrap" Foreground="#496879" Margin="0,4,0,1"/>
+          <StackPanel Margin="16,12,16,8">
+            <local:CopyText x:Name="LessonTitle" FontSize="20" FontWeight="Bold"/>
+            <local:CopyText x:Name="LessonIntro" TextWrapping="Wrap" Foreground="#496879" Margin="0,4,0,1"/>
           </StackPanel>
           <TabControl x:Name="InspectorTabs" Grid.Row="1" Margin="5,0" Background="White" BorderThickness="0" Padding="0,3,0,0">
             <TabItem Header="操作与结果" Padding="12,4">
               <ScrollViewer x:Name="InspectorScroll" VerticalScrollBarVisibility="Auto">
-                <StackPanel x:Name="Inspector" Margin="8,0,7,12"/>
+                <StackPanel x:Name="Inspector" Margin="12,5,12,16"/>
               </ScrollViewer>
             </TabItem>
             <TabItem Header="方法与精度" Padding="12,4">
               <ScrollViewer x:Name="MethodScroll" VerticalScrollBarVisibility="Auto">
-                <StackPanel x:Name="MethodPanel" Margin="8,0,7,12"/>
+                <StackPanel x:Name="MethodPanel" Margin="12,5,12,16"/>
               </ScrollViewer>
             </TabItem>
           </TabControl>
@@ -198,7 +228,7 @@
     <DockPanel Grid.Row="4" Margin="16,0" LastChildFill="True">
       <ProgressBar x:Name="BusyBar" Width="125" Height="4" IsIndeterminate="True" Visibility="Collapsed"
                    DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#20998D"/>
-      <TextBlock x:Name="Status" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+      <local:CopyText x:Name="Status" VerticalAlignment="Center"
                  Text="离线标定 · Windows x64" Foreground="#47677C"/>
     </DockPanel>
   </Grid>

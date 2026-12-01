@@ -45,9 +45,7 @@ public partial class MainWindow
     {
         if (FrameColumn is null || InspectorColumn is null || PhotoHint is null || NextButton is null) return;
         bool compact = ActualWidth < 1150;
-        FrameColumn.Width = new GridLength(compact ? Math.Clamp(ActualWidth * .17, 120, 182) : 231);
-        InspectorColumn.Width = new GridLength(compact ? Math.Clamp(ActualWidth * .34, 254, 340) : 372);
-        PhotoHint.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        PhotoHint.Visibility = compact || PixelReadout?.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         NextButton.MinWidth = compact ? 116 : 156;
     }
 

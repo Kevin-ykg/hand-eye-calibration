@@ -27,9 +27,10 @@ public partial class MainWindow
     private string? pairSecond;
     private BitmapSource? formalUndistorted, trialUndistorted;
     private Camera? formalCacheCamera, trialCacheCamera;
-    private TextBlock? pointDetails;
-    private TextBlock? projectionDetails;
-    private bool pnpStepsExpanded = true, predictionStepsExpanded = true;
+    private CopyText? pointDetails;
+    private StackPanel? projectionDetails;
+    private bool pnpStepsExpanded, predictionStepsExpanded, parametersExpanded, qualityDetailsExpanded;
+    private bool modelExpanded;
     private StackPanel? fkDetails;
     private readonly double[] angles = [0, -65, 105, -45, 60, 0];
     private readonly double[] toolOffset = [0, 0, 100];
@@ -45,10 +46,17 @@ public partial class MainWindow
         if (obs != null && photoBitmap == null) PreviewInfo.Text += " · 图像无法读取";
         PreviewInfo.ToolTip = obs?.Frame.Image;
         RunButton.IsEnabled = data?.Frames.Count > 0;
-        ExportButton.IsEnabled = WorstButton.IsEnabled = result != null;
+        bool onlyCamera = data?.ImagesOnly == true;
+        RunButton.Content = onlyCamera ? (FormalCamera == null ? "估计相机内参" : "查看去畸变") : "一键标定";
+        RunButton.ToolTip = onlyCamera ? "检查相机参数并显示原图和校正对照" : "完成五步计算并定位首张有效留出帧";
+        ExportButton.Content = onlyCamera ? "导出相机参数" : "导出结果";
+        WorstButton.Visibility = onlyCamera ? Visibility.Collapsed : Visibility.Visible;
+        WorstButton.IsEnabled = result != null;
+        ExportButton.IsEnabled = onlyCamera ? FormalCamera != null : result != null;
         NextButton.IsEnabled = !busy && (data?.Frames.Count > 0 || Current == Lesson.Robot);
         NextButton.Content = Current switch
         {
+            Lesson.Intrinsics when onlyCamera => FormalCamera == null ? "估计并查看去畸变" : comparison == 1 ? "查看原图" : "查看校正对照",
             Lesson.Intrinsics => FormalCamera == null && data != null ? "估计内参并继续" : "进入单帧 PnP",
             Lesson.Pnp => observed ? "进入机器人运动学" : "求解板位姿",
             Lesson.Robot => "进入手眼求解",
@@ -56,6 +64,7 @@ public partial class MainWindow
             _ => result == null ? "计算预测" : reveal ? "隐藏实测" : "显示实测"
         };
         Inspector.Children.Clear();
+        sectionBody = null;
         pointDetails = null;
         projectionDetails = null;
         fkDetails = null;
@@ -76,20 +85,34 @@ public partial class MainWindow
     {
         if (data == null)
         {
-            Body(Inspector, "点击「加载实拍样例」查看板点和相机参数，或选择「方法与精度」先看拍摄要求和计算步骤。");
+            Body(SectionBody, "点击「加载实拍样例」查看板点和相机参数，或选择「方法与精度」先看拍摄要求和计算步骤。");
             return;
         }
+        BuildQualityCheck();
         var loaded = data.Camera;
         bool supplied = loaded != null;
+        if (data.ImagesOnly && data.Frames.Any(f => f.CameraHoldout)) BuildCameraHoldout();
         Section(supplied ? "正式使用 · 已加载参数" : "正式使用 · 由标定组估计");
-        Body(Inspector, supplied
-            ? $"{(data.Source == "用户导入" ? "导入文件" : "数据集作者提供")}  {Path.GetFileName(data.CameraFile)}"
-            : "本数据未提供参数。用多张标定组照片的板点与检测像素联合估计 K 和 D，机器人位姿只用于配对和分组。");
-        if (loaded != null) TextBlockPath(Inspector, data.CameraFile);
-        Body(Inspector, data.Board.Description);
-        if (data.Board.Circles) Body(Inspector, $"相邻排错开半个中心距，交错后横向有 {2*data.Board.Columns} 个位置。");
+        string origin = data.Source == "用户导入" ? "导入文件" : "数据集作者提供";
+        Body(SectionBody, supplied
+            ? $"{origin}  {Path.GetFileName(data.CameraFile)}"
+            : "用标定组各帧的板点与检测像素联合估计 K 和 D。");
+        if (loaded != null) TextBlockPath(SectionBody, data.CameraFile);
+        Body(SectionBody, data.Board.Description);
+        if (data.Board.Circles) Body(SectionBody, $"相邻排错开半个中心距，交错后横向有 {2*data.Board.Columns} 个位置。");
+        var options = new StackPanel { Margin = new Thickness(8,4,6,4) };
+        Choose(options, "径向畸变 k", ["自动选择","0 项","1 项 · k1","2 项 · k1、k2","3 项 · k1～k3"], radialChoice,
+            index => ChangeFit(index,tangentialChoice));
+        Choose(options, "切向畸变 p", ["0 项","2 项 · p1、p2"], tangentialChoice,
+            index => ChangeFit(radialChoice,index)).IsEnabled = radialChoice != 0;
+        if (radialChoice == 0) Body(options, "自动从 3 个径向项、2 个切向项开始，径向折返时尝试仅保留 k1。");
+        var modelBox = new Expander { Header = "畸变模型 · " + (RequestedFit?.Label ?? "自动选择"),
+            Content = options, IsExpanded = modelExpanded, Margin = new Thickness(0,4,0,6) };
+        modelBox.Expanded += (_,_) => modelExpanded = true;
+        modelBox.Collapsed += (_,_) => modelExpanded = false;
+        SectionBody.Children.Add(modelBox);
         if (intrinsicsFit == null)
-            ButtonIn(Inspector, supplied ? "用标定组重算" : "联合估计内参与畸变", EstimateClicked,
+            ButtonIn(SectionBody, supplied ? "用标定组重算" : "联合估计内参与畸变", EstimateClicked,
                 enabled: data.Frames.Count > 0);
         if (FormalCamera is {} camera)
         {
@@ -97,56 +120,122 @@ public partial class MainWindow
             if (supplied && cameraReview != null) choices.Add("正式去畸变 ↔ 试算去畸变");
             if (cameraReview?.Reduced == true) choices.Add("正式去畸变 ↔ 原五参数（折返）");
             comparison = Math.Clamp(comparison, 0, choices.Count-1);
-            Choose(Inspector, "图像", choices.ToArray(), comparison,
+            Choose(SectionBody, "图像", choices.ToArray(), comparison,
                 index => { comparison = index; RefreshLesson(); });
-            Body(Inspector, "黄色十字标出各图对应的主点。并排图同步缩放和平移。");
+            Body(SectionBody, "黄色十字标出各图对应的主点。并排图同步缩放和平移。");
             if (cameraReview is {} review)
             {
-                Body(Inspector, review.Coverage);
+                Body(SectionBody, review.Coverage);
                 if (review.Reduced)
                 {
-                    Body(Inspector, $"五参数在画幅内出现径向折返（k3 = {review.FiveTerms.Camera.D[4]:G4}）。已用相同标定帧独立重估 K 和 k1，其余畸变项固定为零。训练 RMS {review.FiveTerms.Rms:F3} → {review.Selected.Rms:F3} px。", Tea);
+                    Body(SectionBody, $"五参数在画幅内出现径向折返（k3 = {review.FiveTerms.Camera.D[4]:G4}）。已用相同标定帧独立重估 K 和 k1，其余畸变项固定为零。训练 RMS {review.FiveTerms.Rms:F3} → {review.Selected.Rms:F3} px。", Tea);
                     if (review.OriginalEdgeRms is {} before && review.SelectedEdgeRms is {} after)
-                        Body(Inspector, $"画面四边与已加载参数的取样位置差（128 点 RMS） {before:F1} → {after:F1} px。这衡量两套校正的差异，实际边缘精度仍需边缘观测检验。");
+                        Body(SectionBody, $"画面四边与已加载参数的取样位置差（128 点 RMS） {before:F1} → {after:F1} px。这衡量两套校正的差异，实际边缘精度仍需边缘观测检验。");
                 }
                 else
                 {
-                    Body(Inspector, "五参数通过全幅径向单调性检查。");
+                    Body(SectionBody, (RequestedFit?.Label ?? "五参数") + "通过全幅径向单调性检查。");
                     if (review.SelectedEdgeRms is {} difference)
-                        Body(Inspector, $"画面四边与已加载参数的取样位置差（128 点 RMS）为 {difference:F1} px。没有板点的区域仍需独立验证。");
+                        Body(SectionBody, $"画面四边与已加载参数的取样位置差（128 点 RMS）为 {difference:F1} px。没有板点的区域仍需独立验证。");
                 }
             }
             var comparable = ShowingOriginalFit ? cameraReview!.FiveTerms.Camera : supplied ? intrinsicsFit?.Camera : null;
             ParameterTable(camera, comparable, supplied);
-            Body(Inspector, "fx、fy 把相机归一化坐标换成像素。cx、cy 是光轴落在图像上的主点。k 项表示径向畸变，p 项表示切向畸变。");
+            Body(SectionBody, "fx、fy 把相机归一化坐标换成像素。cx、cy 是光轴落在图像上的主点。k 项表示径向畸变，p 项表示切向畸变。");
         }
         if (intrinsicsFit is {} estimate)
         {
             Section(supplied ? "教学试算 · 标定组重投影" : "联合估计 · 标定组重投影");
-            Body(Inspector, $"{estimate.FrameRms.Count} 张标定图  ·  总体 RMS {estimate.Rms:F3} px。误差衡量拟合投影与检测像素的距离。");
-            Body(Inspector, "观察下方的角点覆盖。训练误差只由这些采样点计算，画面边缘的去畸变效果需要另行观察。");
-            if (supplied) Body(Inspector, "后续 PnP 与手眼计算继续使用上面的已加载参数。");
+            Body(SectionBody, $"{estimate.FrameRms.Count} 张标定图  ·  总体 RMS {estimate.Rms:F3} px。误差衡量拟合投影与检测像素的距离。");
+            Body(SectionBody, "观察下方的角点覆盖。训练误差只由这些采样点计算，画面边缘的去畸变效果需要另行观察。");
+            if (supplied) Body(SectionBody, data.ImagesOnly ? "导出相机参数时使用已加载的 K、D。" : "后续 PnP 与手眼计算继续使用上面的已加载参数。");
             if (Selected is {} current && estimate.FrameRms.TryGetValue(current.Frame.Id, out var error))
-                Body(Inspector, $"当前帧 {current.Frame.Id}  ·  {error:F3} px", Tea);
+                Body(SectionBody, $"当前帧 {current.Frame.Id}  ·  {error:F3} px", Tea);
             var report = new TextBox
             {
                 Text = string.Join(Environment.NewLine, estimate.FrameRms.Select(f => $"{f.Key}   {f.Value,8:F4} px")),
                 IsReadOnly = true, MaxHeight = 155, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 FontFamily = new FontFamily("Consolas"), Padding = new Thickness(6)
             };
-            Inspector.Children.Add(new Expander { Header = "查看参与试算的帧及各帧误差", Content = report, Margin = new Thickness(0,4,0,4) });
+            SectionBody.Children.Add(new Expander { Header = "查看参与试算的帧及各帧误差", Content = report, Margin = new Thickness(0,4,0,4) });
         }
+    }
+
+    private void BuildCameraHoldout()
+    {
+        Section("留出图 · 去畸变验证");
+        Body(SectionBody,$"标定组 {data!.Frames.Count(f => !f.CameraHoldout)} 张，独立验证 {data.Frames.Count(f => f.CameraHoldout)} 张。只用标定组估计 K、D。");
+        if (Selected is not { HeldOut: true } obs)
+        {
+            Body(SectionBody,"在帧列表选择「验证」图像，查看独立校正效果。");
+            return;
+        }
+        if (FormalCamera is not {} camera)
+        {
+            Body(SectionBody,"估计相机内参后，可在本页比较留出图校正前后的效果。");
+            return;
+        }
+        if (obs.Detected is not {} xy)
+        {
+            Body(SectionBody,$"当前验证帧 {obs.Frame.Id} · {obs.Status}。可用原图与去畸变图进行目视比较。");
+            return;
+        }
+        if (Calibration.FitBoardPose(data.Board.Points,xy,camera) is { Pixels: {} projected })
+            Body(SectionBody,$"{obs.Frame.Id} · 固定 K、D 的重投影 RMS {Calibration.PixelError(xy,projected):F3} px。只为本帧拟合板位姿。",Tea);
+        if (!data.Board.Circles && Native.he_grid_straightness(xy,data.Board.Columns,data.Board.Rows,camera.K,camera.D,
+                out var before,out var after) == 1)
+        {
+            Body(SectionBody,$"{obs.Frame.Id} · 棋盘直线偏差 RMS\n原图 {before:F3} px　→　校正后 {after:F3} px",Tea);
+            Body(SectionBody,"沿棋盘每行、每列各拟合一条直线，统计检测角点到直线的垂距。数值越小，棋盘格线越直。");
+        }
+    }
+
+    private void BuildQualityCheck()
+    {
+        Section("标定图像质量检查");
+        if (detections == null)
+        {
+            ButtonIn(SectionBody,"检查图像",async (_,_) =>
+            {
+                try { await Work(CheckImages); }
+                catch (Exception e) { ShowError(e); }
+            });
+            return;
+        }
+        var q = detections.Quality;
+        Body(SectionBody,q.Passed ? "通过 · 可以估计内参" : "采集质量提示 · 仍可估计内参",
+            q.Passed ? Tea : Brushes.Firebrick);
+        foreach (var item in q.Items.Where(i => !i.Passed))
+            Body(SectionBody,$"{item.Name}　{item.Advice}");
+        if (!q.Passed && data?.Camera != null)
+            Body(SectionBody,data.ImagesOnly ? "可以使用已加载的参考内参观察校正效果。" : "已加载的独立内参仍可用于下一步 PnP 和手眼验证。",Tea);
+        var detail = new StackPanel { Margin = new Thickness(9,4,5,6) };
+        foreach (var item in q.Items)
+            Body(detail,$"{(item.Passed ? "通过" : "未通过")} · {item.Name}\n{item.Reading}");
+        Body(detail,"门槛仅统计标定组。下方同时列出留出帧供复查。倾角、板中心深度由近似焦距粗估，用于判断采样变化。");
+        var lines = detections.Frames.Select(f =>
+            $"{f.Group} · {f.Frame.Id}　" + (f.Quality is {} v ?
+            $"{(v.EdgeWidth is > 0 and <= 4 ? "清晰" : "待重拍")}　{(v.EdgeWidth > 0 ? $"边宽 {v.EdgeWidth:F1} px" : "无法测量边宽")}　倾斜 {v.TiltX:F0}° / {v.TiltY:F0}°　估计深度 {v.Depth:F1} {(data?.Board.UnitSquares == true ? "格" : "mm")}" :
+            f.Detected == null ? f.Status : "板面质量无法测量"));
+        Body(detail,string.Join(Environment.NewLine,lines));
+        var more = new Expander { Header = "查看判定依据与逐帧读数", Content = detail, IsExpanded = qualityDetailsExpanded };
+        more.Expanded += (_,_) => qualityDetailsExpanded = true;
+        more.Collapsed += (_,_) => qualityDetailsExpanded = false;
+        SectionBody.Children.Add(more);
     }
 
     private async void EstimateClicked(object sender, RoutedEventArgs e)
     {
-        try { await Work(EstimateCamera); }
+        try { await Work(async progress =>
+        {
+            await EstimateCamera(progress);
+            if (data?.ImagesOnly == true && data.Camera == null) comparison = 1;
+        }); }
         catch (Exception error) { ShowError(error); }
     }
 
     private void ParameterTable(Camera camera, Camera? trial, bool supplied)
     {
-        Section($"K 与 D · {camera.Width} × {camera.Height} px");
         var grid = new Grid { Background = Panel, Margin = new Thickness(0,2,0,5) };
         grid.ColumnDefinitions.Add(new() { Width = new GridLength(70) });
         grid.ColumnDefinitions.Add(new());
@@ -158,7 +247,7 @@ public partial class MainWindow
             foreach (var (column, label) in new[] { name, value, other }.Select((item, i) => (i, item)))
             {
                 if (label == null) continue;
-                var cell = new TextBlock { Text = label, Padding = new Thickness(6,2,3,2), Foreground = column == 2 ? Tea : Muted };
+                var cell = new CopyText { Text = label, Padding = new Thickness(6,2,3,2), Foreground = column == 2 ? Tea : Muted };
                 Grid.SetRow(cell, row); Grid.SetColumn(cell, column);
                 grid.Children.Add(cell);
             }
@@ -170,41 +259,46 @@ public partial class MainWindow
         var comparisonValues = trial is {} candidate ? Values(candidate) : null;
         for (int i = 0; i < names.Length; i++)
             Row(names[i], values[i].ToString("G7"), comparisonValues?[i].ToString("G7"));
-        Inspector.Children.Add(grid);
+        var details = new Expander { Header = $"查看内参与畸变系数 · {camera.Width} × {camera.Height}", Content = grid, IsExpanded = parametersExpanded, Margin = new Thickness(0,6,0,6) };
+        details.Expanded += (_,_) => parametersExpanded = true;
+        details.Collapsed += (_,_) => parametersExpanded = false;
+        SectionBody.Children.Add(details);
     }
 
     private void BuildPnp(Observation? obs)
     {
+        Section("本帧相机参数");
         var camera = FormalCamera;
         if (camera != null)
-            Body(Inspector, $"使用{(data!.Camera != null ? "已加载" : "联合估计")}的 K 与 D · {camera.Width} × {camera.Height} px");
+            Body(SectionBody, $"使用{(data!.Camera != null ? "已加载" : "联合估计")}的 K 与 D · {camera.Width} × {camera.Height} px");
         if (obs?.CameraFromBoard is not {} pose)
         {
-            Body(Inspector, observed && obs != null ? obs.Status : "点击「求解板位姿」后，选择一张检测成功的照片。");
+            Body(SectionBody, observed && obs != null ? obs.Status : "点击「求解板位姿」后，选择一张检测成功的照片。");
             return;
         }
         AddPointDetails(obs);
         Section("solvePnP 的输出");
-        Body(Inspector, $"rvec（旋转向量，rad）  {VectorText(obs.RotationVector!)}\ntvec（mm）  {VectorText([pose[3],pose[7],pose[11]])}", Tea);
-        Body(Inspector, "rvec 的方向是旋转轴，长度是转角。用 Rodrigues 公式转为 R，再与 tvec 组成刚体矩阵。");
-        MatrixCard(Inspector, new("PnP 板","相机",pose), check: false);
+        Body(SectionBody, $"rvec（旋转向量，rad）  {VectorText(obs.RotationVector!)}\ntvec（mm）  {VectorText([pose[3],pose[7],pose[11]])}", Tea);
+        Body(SectionBody, "rvec 的方向是旋转轴，长度是转角。用 Rodrigues 公式转为 R，再与 tvec 组成刚体矩阵。");
+        MatrixCard(SectionBody, new("PnP 板","相机",pose), check: false);
         if (obs.Reprojected != null)
-            Body(Inspector, $"本帧 PnP 重投影 RMS  {Calibration.PixelError(obs.Detected!,obs.Reprojected):F3} px。");
+            Body(SectionBody, $"本帧 PnP 重投影 RMS  {Calibration.PixelError(obs.Detected!,obs.Reprojected):F3} px。");
     }
 
     private void BuildRobot(Observation? obs)
     {
-        Choose(Inspector, "位姿来源", ["实拍记录", "UR5 教学关节角"], fkDemo ? 1 : 0,
+        Section("位姿来源");
+        Choose(SectionBody, "位姿来源", ["实拍记录", "UR5 教学关节角"], fkDemo ? 1 : 0,
             index => { fkDemo = index == 1; RefreshLesson(); });
         if (!fkDemo)
         {
-            if (obs == null) { Body(Inspector, "加载数据并选择实拍帧，查看对应的机器人位姿。"); return; }
+            if (obs == null) { Body(SectionBody, "加载数据并选择实拍帧，查看对应的机器人位姿。"); return; }
             if (obs.Frame.Input is {} input)
             {
                 Section("原始机器人记录");
-                TextBlockPath(Inspector, input.File);
-                Body(Inspector, input.Convention);
-                Inspector.Children.Add(new Expander
+                TextBlockPath(SectionBody, input.File);
+                Body(SectionBody, input.Convention);
+                SectionBody.Children.Add(new Expander
                 {
                     Header = "查看原始数值", Margin = new Thickness(0,4,0,8),
                     Content = new TextBox
@@ -214,30 +308,45 @@ public partial class MainWindow
                     }
                 });
             }
-            MatrixCard(Inspector, new("末端", "基座", obs.Frame.Robot), check: true);
-            Body(Inspector, "平移列给出末端原点在基座中的位置，R 的列是末端 X、Y、Z 轴在基座中的方向。");
+            var frameName = data!.EndName;
+            Section($"求解使用的位姿 · {frameName} → 基座");
+            MatrixCard(SectionBody, new(frameName,"基座",obs.Frame.Robot),check:true);
+            if (data.ToolFrames is {} frames)
+            {
+                Body(SectionBody, frames.Recorded == RecordedEnd.Tcp ? "控制器记录的是工具 TCP 在基座中的位姿。" : "控制器记录的是法兰在基座中的位姿。");
+                if (frames.FlangeFromTool is {} offset)
+                {
+                    Section("工具安装关系");
+                    Body(SectionBody,frames.Recorded == RecordedEnd.Tcp ?
+                        "T_基座_法兰 = T_基座_TCP × inv(T_法兰_TCP)。下方同时列出工具偏置和本帧 TCP 位姿。" :
+                        "T_基座_TCP = T_基座_法兰 × T_法兰_TCP。");
+                    MatrixCard(SectionBody,new("TCP","法兰",offset),false);
+                    MatrixCard(SectionBody,new("TCP","基座",Geometry.Multiply(obs.Frame.Robot,offset)),false);
+                }
+            }
+            Body(SectionBody, "平移列给出末端原点在基座中的位置，R 的列是末端 X、Y、Z 轴在基座中的方向。");
             return;
         }
         Section("驱动六个关节");
-        Body(Inspector, "使用 UR5 官方标称标准 DH 参数和教学关节角。改变关节，观察后续坐标轴和工具的变化。");
+        Body(SectionBody, "使用 UR5 官方标称标准 DH 参数和教学关节角。改变关节，观察后续坐标轴和工具的变化。");
         for (int i = 0; i < angles.Length; i++)
-            SliderIn(Inspector, $"J{i+1}", angles, i, -180, 180, "°");
+            SliderIn(SectionBody, $"J{i+1}", angles, i, -180, 180, "°");
         Section("工具偏置 · 沿法兰坐标轴平移");
         string[] coordinates = ["X", "Y", "Z"];
         for (int i = 0; i < toolOffset.Length; i++)
-            SliderIn(Inspector, coordinates[i], toolOffset, i, -250, 250, "mm");
-        Choose(Inspector, "检查坐标链", ["第 1 节","第 2 节","第 3 节","第 4 节","第 5 节","第 6 节","法兰与工具"],
+            SliderIn(SectionBody, coordinates[i], toolOffset, i, -250, 250, "mm");
+        Choose(SectionBody, "检查坐标链", ["第 1 节","第 2 节","第 3 节","第 4 节","第 5 节","第 6 节","法兰与工具"],
             linkChoice, index => { linkChoice = index; ShowFk(); });
         fkDetails = new StackPanel();
-        Inspector.Children.Add(fkDetails);
+        SectionBody.Children.Add(fkDetails);
         ShowFk();
     }
 
     private void SliderIn(Panel parent, string label, double[] values, int i, double min, double max, string unit)
     {
         var row = new DockPanel { Margin = new Thickness(0,3,0,2) };
-        var title = new TextBlock { Text = label, Width = 26, VerticalAlignment = VerticalAlignment.Center };
-        var value = new TextBlock { Text = $"{values[i]:F0} {unit}", Width = 64, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        var title = new CopyText { Text = label, Width = 26, VerticalAlignment = VerticalAlignment.Center };
+        var value = new CopyText { Text = $"{values[i]:F0} {unit}", Width = 64, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(title, Dock.Left); DockPanel.SetDock(value, Dock.Right);
         row.Children.Add(title); row.Children.Add(value);
         var slider = new Slider { Name = "Teaching" + (ReferenceEquals(values, angles) ? "Joint" : "Tool") + i,
@@ -277,23 +386,37 @@ public partial class MainWindow
     private void BuildHandEye(Observation? obs)
     {
         bool onHand = setup == Setup.EyeInHand;
+        if (handEye is {} fit && data?.ToolFrames is {} frames)
+        {
+            var installed = onHand ? fit.Extrinsic : fit.BoardMount;
+            var inTool = frames.ToolFromMounted(installed) ?? (frames.Recorded == RecordedEnd.Tcp ? installed : null);
+            if (inTool != null)
+            {
+                string name = onHand ? "相机" : "标定板";
+                Section("TCP 安装结果");
+                MatrixCard(SectionBody,new(name,"TCP",inTool),check:false);
+                Body(SectionBody,frames.FlangeFromTool == null ? "机器人记录以 TCP 为末端，矩阵直接由手眼求解得到。" :
+                    $"T_TCP_{name} = inv(T_法兰_TCP) × T_法兰_{name}。平移列给出{name}原点在 TCP 系中的位置（mm）。");
+            }
+        }
         Section("每张标定图都满足的坐标链");
-        Body(Inspector, onHand
+        Body(SectionBody, onHand
             ? "板 → 相机 → 末端 → 基座\nY = Gᵢ X Cᵢ。板相对基座固定。"
             : "板 → 相机 → 基座 → 末端\nY = Gᵢ⁻¹ X Cᵢ。板相对末端固定。", Tea);
-        Body(Inspector, "Gᵢ 为末端 → 基座，Cᵢ 为板 → 相机。X 是手眼变换，Y 是固定的板安装关系。");
+        Body(SectionBody, "Gᵢ 为末端 → 基座，Cᵢ 为板 → 相机。X 是手眼变换，Y 是固定的板安装关系。");
+        Body(SectionBody,$"本组计算中的末端坐标系为「{data?.EndName ?? "末端"}」。");
         var matrices = HandEyeMatrices(obs);
         if (matrices.Count > 0)
         {
             matrixChoice = Math.Min(matrixChoice, matrices.Count-1);
-            Choose(Inspector, "检查矩阵", matrices.Select(m => $"{m.From} → {m.To}").ToArray(), matrixChoice,
+            Choose(SectionBody, "检查矩阵", matrices.Select(m => $"{m.From} → {m.To}").ToArray(), matrixChoice,
                 index => { matrixChoice = index; RefreshLesson(); });
             var m = matrices[matrixChoice];
-            MatrixCard(Inspector, m, check: true);
-            Choose(Inspector, "用一个点验证", ["变换原点 (0, 0, 0)", "变换轴上点 (0, 0, 100) mm"],
+            MatrixCard(SectionBody, m, check: true);
+            Choose(SectionBody, "用一个点验证", ["变换原点 (0, 0, 0)", "变换轴上点 (0, 0, 100) mm"],
                 transformPoint ? 1 : 0, index => { transformPoint = index == 1; RefreshLesson(); });
             var p = LessonGeometry.Transform(m.Matrix,new(0,0,transformPoint ? 100 : 0));
-            Body(Inspector, transformPoint
+            Body(SectionBody, transformPoint
                 ? $"R · p + t = 100 × R 的第三列 + t\n在{m.To}中的坐标  {PointText(p)} mm"
                 : $"{m.From}原点在{m.To}中的坐标等于平移列 t\n{PointText(p)} mm", Tea);
             if (transformPoint)
@@ -301,10 +424,10 @@ public partial class MainWindow
                 var matrix = m.Matrix;
                 string[] terms = Enumerable.Range(0,3)
                     .Select(r => $"100 × {matrix[4*r+2]:F5} + ({matrix[4*r+3]:F3}) = {new[] {p.X,p.Y,p.Z}[r]:F3}").ToArray();
-                Body(Inspector, string.Join(Environment.NewLine, terms), Muted);
+                Body(SectionBody, string.Join(Environment.NewLine, terms), Muted);
             }
         }
-        else Body(Inspector, "求解手眼变换后可查看相机和末端或基座之间的旋转与平移。");
+        else Body(SectionBody, "求解手眼变换后可查看相机和末端或基座之间的旋转与平移。");
         BuildMotionPair(obs);
     }
 
@@ -314,10 +437,12 @@ public partial class MainWindow
         var matrices = new List<DirectedPose>();
         if (handEye is {} fit)
         {
-            matrices.Add(new("相机",onHand ? "末端" : "基座",fit.Extrinsic));
-            matrices.Add(new("固定板",onHand ? "基座" : "末端",fit.BoardMount));
+            matrices.Add(new("相机",onHand ? data!.EndName : "基座",fit.Extrinsic));
+            matrices.Add(new("固定板",onHand ? "基座" : data!.EndName,fit.BoardMount));
+            if (data?.ToolFrames?.ToolFromMounted(onHand ? fit.Extrinsic : fit.BoardMount) is {} inTool)
+                matrices.Add(new(onHand ? "相机" : "固定板","TCP",inTool));
         }
-        if (obs != null) matrices.Add(new("末端","基座",obs.Frame.Robot));
+        if (obs != null) matrices.Add(new(data!.EndName,"基座",obs.Frame.Robot));
         if (obs?.CameraFromBoard is {} board) matrices.Add(new("PnP 板","相机",board));
         return matrices;
     }
@@ -328,64 +453,59 @@ public partial class MainWindow
         var possible = detections?.Frames.Where(f => !f.HeldOut && f.CameraFromBoard != null && f != obs).ToArray() ?? [];
         if (obs?.CameraFromBoard == null || obs.HeldOut || possible.Length == 0)
         {
-            Body(Inspector, "完成 PnP 后，在左侧选一张有效标定帧作为 i，再在这里选择 j。");
+            Body(SectionBody, "完成 PnP 后，在左侧选一张有效标定帧作为 i，再在这里选择 j。");
             return;
         }
         int index = Math.Max(0, Array.FindIndex(possible,f => f.Frame.Id == pairSecond));
-        Choose(Inspector, $"i = {obs.Frame.Id}，选择 j", possible.Select(f => f.Frame.Id).ToArray(), index,
+        Choose(SectionBody, $"i = {obs.Frame.Id}，选择 j", possible.Select(f => f.Frame.Id).ToArray(), index,
             i => { pairSecond = possible[i].Frame.Id; RefreshLesson(); });
         var j = possible[index];
         bool onHand = setup == Setup.EyeInHand;
         string factor = onHand ? "Q = G。" : "Q = G⁻¹。";
-        Body(Inspector, $"Y = Qᵢ X Cᵢ = Qⱼ X Cⱼ，{factor}\n整理得到 A = Qⱼ⁻¹ Qᵢ，B = Cⱼ Cᵢ⁻¹。");
+        Body(SectionBody, $"Y = Qᵢ X Cᵢ = Qⱼ X Cⱼ，{factor}\n整理得到 A = Qⱼ⁻¹ Qᵢ，B = Cⱼ Cᵢ⁻¹。");
         var (a,b) = LessonGeometry.RelativeMotion(setup, obs,j);
-        MatrixCard(Inspector, new(onHand ? $"A · 末端 i ({obs.Frame.Id})" : "A · 基座表达的相对运动 i",
+        MatrixCard(SectionBody, new(onHand ? $"A · 末端 i ({obs.Frame.Id})" : "A · 基座表达的相对运动 i",
             onHand ? $"末端 j ({j.Frame.Id})" : "j",a), check: false);
-        MatrixCard(Inspector, new(onHand ? $"B · 相机 i ({obs.Frame.Id})" : "B · 相机表达的板运动 i",
+        MatrixCard(SectionBody, new(onHand ? $"B · 相机 i ({obs.Frame.Id})" : "B · 相机表达的板运动 i",
             onHand ? $"相机 j ({j.Frame.Id})" : "j",b), check: false);
         if (handEye is {} fitted)
         {
             var (mm,deg) = Geometry.Difference(Geometry.Multiply(a,fitted.Extrinsic), Geometry.Multiply(fitted.Extrinsic,b));
-            Body(Inspector, $"这两帧的 AX 与 XB 差异  {mm:F2} mm · {deg:F2}°。正式 X 用全部有效标定帧估计。", Tea);
+            Body(SectionBody, $"这两帧的 AX 与 XB 差异  {mm:F2} mm · {deg:F2}°。正式 X 用全部有效标定帧估计。", Tea);
         }
     }
 
     private void BuildVerification(Observation? obs)
     {
         Section("同一个点的两种位置");
-        Body(Inspector, "先用机器人位姿把已知板点变到相机坐标系，再算它落在原图的像素位置。绿点来自这张照片。");
-        if (result == null) { Body(Inspector, "点击「计算预测」完成手眼求解并生成留出帧投影。"); return; }
+        Body(SectionBody, "先用机器人位姿把已知板点变到相机坐标系，再算它落在原图的像素位置。绿点来自这张照片。");
+        if (result == null) { Body(SectionBody, "点击「计算预测」完成手眼求解并生成留出帧投影。"); return; }
         var holdout = result.Holdout.ToArray();
-        ButtonIn(Inspector, "选首张有效留出帧", (_,_) => SelectFrame(holdout.FirstOrDefault()));
-        if (setup == Setup.EyeToHand && result.Frames.FirstOrDefault(f => f.Frame.Id == "0143" && f.HeldOut) is {} sample &&
-            data!.Source != "用户导入")
-            ButtonIn(Inspector, "查看 METRIC 帧 0143", (_,_) => SelectFrame(sample));
+        ButtonIn(SectionBody, "选首张有效留出帧", (_,_) => SelectFrame(holdout.FirstOrDefault()));
         if (obs != null)
         {
-            Body(Inspector, obs.HeldOut ? $"帧 {obs.Frame.Id} 属于留出验证组。" : $"帧 {obs.Frame.Id} 属于标定组。选择留出帧可检查未参与求解的姿态。", Tea);
+            Body(SectionBody, obs.HeldOut ? $"帧 {obs.Frame.Id} 属于留出验证组。" : $"帧 {obs.Frame.Id} 属于标定组。选择留出帧可检查未参与求解的姿态。", Tea);
             if (obs.Predicted != null) AddPointDetails(obs);
         }
         if (!reveal)
         {
-            Body(Inspector, "先观察橙圈。点击「显示实测」后会叠加绿点，并在三维视图中同时画出两套板轴。");
+            Body(SectionBody, "先观察橙圈。点击「显示实测」后会叠加绿点，并在三维视图中同时画出两套板轴。");
             return;
         }
         if (obs?.Pixels is {} px)
         {
             Section("该帧的误差");
-            Body(Inspector, $"板原点间距  {obs.Millimetres:F2} mm\n板轴的相对旋转角  {obs.Degrees:F2}°\n逐点预测像素 RMS  {px:F2} px", Tea);
-            Body(Inspector, "板原点间距和旋转角来自预测板与单帧 PnP 板的比较。像素 RMS 直接比较照片检测点与橙圈。");
-            if (obs.Frame.Id == "0143" && setup == Setup.EyeToHand && data!.Source != "用户导入")
-                Body(Inspector, "这张图可以同时出现较小的像素误差和很大的板姿态差。对照三维图的两套轴，分别读取这两个量。");
+            Body(SectionBody, $"板原点间距  {obs.Millimetres:F2} mm\n板轴的相对旋转角  {obs.Degrees:F2}°\n逐点预测像素 RMS  {px:F2} px", Tea);
+            Body(SectionBody, "板原点间距和旋转角来自预测板与单帧 PnP 板的比较。像素 RMS 直接比较照片检测点与橙圈。");
         }
         else if (obs != null)
-            Body(Inspector, $"该帧缺少可比较的观测或预测。{obs.Status}");
+            Body(SectionBody, $"该帧缺少可比较的观测或预测。{obs.Status}");
         Section("留出组汇总");
-        Body(Inspector, $"有效 {holdout.Length} / {result.Frames.Count(f => f.HeldOut)} 帧\n" +
+        Body(SectionBody, $"有效 {holdout.Length} / {result.Frames.Count(f => f.HeldOut)} 帧\n" +
             $"RMS  {Reports.Summary(holdout,f => f.Millimetres).Rms:F2} mm · {Reports.Summary(holdout,f => f.Degrees).Rms:F2}° · {Reports.Summary(holdout,f => f.Pixels).Rms:F2} px", Tea);
-        if (result.PlaneMm is {} plane) Body(Inspector,$"独立四视图平面度  {plane:F2} mm");
-        if (result.Reference is {} reference) Body(Inspector,$"作者参考外参差  {reference.Mm:F2} mm · {reference.Deg:F2}°");
-        if (result.IndependentIssue is {} issue) Body(Inspector,issue);
+        if (result.PlaneMm is {} plane) Body(SectionBody,$"独立四视图平面度  {plane:F2} mm");
+        if (result.Reference is {} reference) Body(SectionBody,$"作者参考外参差  {reference.Mm:F2} mm · {reference.Deg:F2}°");
+        if (result.IndependentIssue is {} issue) Body(SectionBody,issue);
     }
 
     private void AddPointDetails(Observation obs)
@@ -394,13 +514,13 @@ public partial class MainWindow
         var available = obs.Detected ?? obs.Predicted;
         if (available == null) return;
         point = Math.Clamp(point,0,available.Length/2-1);
-        var list = Choose(Inspector, "点号", Enumerable.Range(1,available.Length/2).Select(i => $"#{i}").ToArray(),
+        var list = Choose(SectionBody, "点号", Enumerable.Range(1,available.Length/2).Select(i => $"#{i}").ToArray(),
             point, index => { point = index; RefreshPoint(); });
         pointPicker = list;
-        pointDetails = Body(Inspector, "", Tea);
+        pointDetails = Body(SectionBody, "", Tea);
         bool pnp = Current == Lesson.Pnp;
         var explanation = new StackPanel { Margin = new Thickness(9,3,8,7) };
-        projectionDetails = Body(explanation, "");
+        projectionDetails = explanation;
         var expander = new Expander
         {
             Header = pnp ? "蓝十字怎样算出来" : "橙圈怎样算出来",
@@ -415,7 +535,7 @@ public partial class MainWindow
             if (pnp) pnpStepsExpanded = value;
             else predictionStepsExpanded = value;
         }
-        Inspector.Children.Add(expander);
+        SectionBody.Children.Add(expander);
     }
 
     private ComboBox? pointPicker;
@@ -441,7 +561,15 @@ public partial class MainWindow
             }
             pointDetails.Text = text;
             if (projectionDetails != null)
-                projectionDetails.Text = DescribeProjection(obs,board);
+            {
+                projectionDetails.Children.Clear();
+                foreach (string step in DescribeProjection(obs,board).Split("\n\n",StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (projectionDetails.Children.Count > 0)
+                        projectionDetails.Children.Add(new Separator { Margin = new Thickness(0,4,0,4) });
+                    Body(projectionDetails,step);
+                }
+            }
         }
         RenderOverlays();
     }
@@ -454,7 +582,7 @@ public partial class MainWindow
             var cameraPoint = LessonGeometry.Transform(pose,boardPoint);
             return "1  用本帧全部检测点求板位姿。solvePnP 固定 K 和 D，调整 rvec 与 tvec，让投影接近检测点。用 Rodrigues 公式把 rvec 转为 R。\n\n" +
                 $"2  板 → 相机。用 P相机 = R × P板 + t，得到\n{PointText(cameraPoint)} mm。\n\n" +
-                ProjectionMath(cameraPoint,camera,3);
+                "3  相机点直接投影。cv::projectPoints({P相机}, 零旋转向量, 零平移向量, K, D, uv) 得到原图蓝十字" + PixelLine("像素",obs.Reprojected) + "。此时 Z > 0，板到相机的 R、t 已经用过一次。\n\nOpenCV 在这一步内部进行以下计算。\n" + ProjectionMath(cameraPoint,camera,1);
         }
         if (handEye is not {} fit || obs.PredictedPose == null) return "该点没有有效的机器人链投影。";
         var path = RobotProjectionChain.Follow(setup,obs.Frame.Robot,fit,boardPoint);
@@ -554,26 +682,44 @@ public partial class MainWindow
         if (photoBitmap is not {} img || img.PixelWidth != camera.Width || img.PixelHeight != camera.Height) return null;
         var converted = new FormatConvertedBitmap(img,PixelFormats.Bgra32,null,0);
         int stride = checked(camera.Width*4);
-        var raw = new byte[checked(stride*camera.Height)];
-        var corrected = new byte[raw.Length];
-        converted.CopyPixels(raw,stride,0);
-        if (Native.he_undistort(raw,camera.Width,camera.Height,camera.K,camera.D,corrected) != 1)
-            throw new InvalidDataException("该组相机参数无法生成去畸变图。");
+        int size = checked(stride*camera.Height);
+        var corrected = new byte[size];
+        var raw = System.Buffers.ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            converted.CopyPixels(raw,stride,0);
+            if (Native.he_undistort(raw,camera.Width,camera.Height,camera.K,camera.D,corrected) != 1)
+                throw new InvalidDataException("该组相机参数无法生成去畸变图。");
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(raw); }
         var bitmap = BitmapSource.Create(camera.Width,camera.Height,96,96,PixelFormats.Bgra32,null,corrected,stride);
         bitmap.Freeze();
         key = camera;
         return cache = bitmap;
     }
 
-    private void Section(string title) => Inspector.Children.Add(new TextBlock
-    {
-        Text = title, FontWeight = FontWeights.SemiBold, FontSize = 14, Margin = new Thickness(0,10,0,3)
-    });
+    private StackPanel? sectionBody;
+    private Panel SectionBody => sectionBody ?? Inspector;
+    private static readonly Brush BandTeal = new SolidColorBrush(Color.FromRgb(222,241,237));
+    private static readonly Brush BandBlue = new SolidColorBrush(Color.FromRgb(226,237,247));
 
-    private static TextBlock Body(Panel parent, string value, Brush? color = null)
+    private void Section(string title)
     {
-        var text = new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap,
-            Foreground = color ?? Muted, Margin = new Thickness(0,2,0,4), LineHeight = 20 };
+        var group = new StackPanel();
+        var header = new CopyText { Text = title, FontWeight = FontWeights.SemiBold, FontSize = 17,
+            Foreground = Muted, Padding = new Thickness(9,5,9,5) };
+        group.Children.Add(new Border { Background = Inspector.Children.Count % 2 == 0 ? BandTeal : BandBlue,
+            CornerRadius = new CornerRadius(5,5,0,0), Child = header });
+        sectionBody = new StackPanel { Margin = new Thickness(9,6,9,7) };
+        group.Children.Add(sectionBody);
+        Inspector.Children.Add(new Border { Child = group, BorderBrush = Brushes.LightSteelBlue,
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Margin = new Thickness(0,4,0,8) });
+    }
+
+    private static CopyText Body(Panel parent, string value, Brush? color = null)
+    {
+        var text = new CopyText { Text = value, TextWrapping = TextWrapping.Wrap,
+            Foreground = color ?? Muted, Margin = new Thickness(0,2,0,4), FontSize = 16 };
         parent.Children.Add(text);
         return text;
     }
@@ -582,7 +728,7 @@ public partial class MainWindow
     {
         if (string.IsNullOrEmpty(path)) return;
         var text = Body(parent, path);
-        text.FontSize = 11;
+        text.FontSize = 14;
         text.ToolTip = path;
     }
 
@@ -597,7 +743,7 @@ public partial class MainWindow
     private static ComboBox Choose(Panel parent, string label, string[] choices, int value, Action<int> changed)
     {
         var row = new DockPanel { Margin = new Thickness(0,4,0,5) };
-        var text = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,8,0) };
+        var text = new CopyText { Text = label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,8,0) };
         DockPanel.SetDock(text,Dock.Left);
         row.Children.Add(text);
         var combo = new ComboBox { ItemsSource = choices, SelectedIndex = value, MinHeight = 25, MaxDropDownHeight = 230 };
@@ -611,15 +757,15 @@ public partial class MainWindow
     private static void MatrixCard(Panel parent, DirectedPose pose, bool check)
     {
         var block = new StackPanel { Margin = new Thickness(7,5,7,7) };
-        block.Children.Add(new TextBlock { Text = $"{pose.From} → {pose.To}", FontWeight = FontWeights.SemiBold,
+        block.Children.Add(new CopyText { Text = $"{pose.From} → {pose.To}", FontWeight = FontWeights.SemiBold,
             Foreground = Tea, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,3) });
         var grid = new Grid();
         for (int i = 0; i < 4; i++) grid.ColumnDefinitions.Add(new());
         for (int i = 0; i < 5; i++) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
         void Cell(string value, int row, int col, Brush background, int span = 1)
         {
-            var cell = new TextBlock { Text = value, Background = background, Foreground = Muted,
-                FontFamily = new FontFamily("Consolas"), FontSize = 12, TextAlignment = TextAlignment.Right,
+            var cell = new CopyText { Text = value, Background = background, Foreground = Muted,
+                FontFamily = new FontFamily("Consolas"), FontSize = 14, TextAlignment = TextAlignment.Right,
                 Padding = new Thickness(2,3,5,3), Margin = new Thickness(0,0,1,1) };
             Grid.SetRow(cell,row); Grid.SetColumn(cell,col); Grid.SetColumnSpan(cell,span);
             grid.Children.Add(cell);
@@ -631,6 +777,7 @@ public partial class MainWindow
                 Cell(pose.Matrix[4*r+c].ToString(r == 3 ? "0" : c == 3 ? "0.###" : "0.00000", CultureInfo.InvariantCulture),
                     r+1,c,r == 3 ? Brushes.WhiteSmoke : c == 3 ? Brushes.OldLace : Brushes.AliceBlue);
         block.Children.Add(grid);
+        ButtonIn(block,"复制整个矩阵",(_,_) => Clipboard.SetText(Geometry.Show(pose.Matrix)));
         if (check)
         {
             var (gram,det) = LessonGeometry.RotationCheck(pose.Matrix);
@@ -639,7 +786,7 @@ public partial class MainWindow
             block.Children.Add(new Expander
             {
                 Header = $"刚体检查   det(R) = {det:F6}，查看 RᵀR", Margin = new Thickness(0,4,0,0),
-                Content = new TextBlock { Text = rtR, FontFamily = new FontFamily("Consolas"), Foreground = Muted, Margin = new Thickness(5,3,0,0) }
+                Content = new CopyText { Text = rtR, FontFamily = new FontFamily("Consolas"), Foreground = Muted, Margin = new Thickness(5,3,0,0) }
             });
         }
         parent.Children.Add(new Border { Background = Panel, CornerRadius = new CornerRadius(5),

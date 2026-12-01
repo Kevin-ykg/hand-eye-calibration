@@ -9,22 +9,29 @@ namespace HandEyes;
 internal sealed class ImportWindow : Window
 {
     private readonly TextBox folder = new();
+    private readonly TextBox validationFolder = new();
     private readonly TextBox poseFile = new();
     private readonly TextBox cameraPath = new();
+    private readonly ComboBox importMode = Choices("手眼标定 · 图像与位姿", "仅相机标定 · 图像");
+    private readonly ComboBox recordedEnd = Choices("按原记录末端", "法兰", "工具 TCP");
+    private readonly TextBox toolMatrix = new() { AcceptsReturn = true, MinLines = 2, MaxLines = 5,
+        FontFamily = new System.Windows.Media.FontFamily("Consolas"), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBox columns = new() { Text = "4" };
     private readonly TextBox rows = new() { Text = "3" };
     private readonly TextBox spacing = new() { Text = "50" };
+    private readonly CopyText spacingLabel = new();
     private readonly ComboBox format = Choices("4×4 齐次矩阵（行优先）", "XYZ 与欧拉角", "XYZ 与旋转向量");
     private readonly ComboBox units = Choices("毫米 (mm)", "米 (m)");
     private readonly ComboBox angle = Choices("度 (°)", "弧度 (rad)");
     private readonly ComboBox direction = Choices("末端 → 基座", "基座 → 末端（导入时取逆）");
     private readonly ComboBox order = Choices("XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX");
     private readonly ComboBox euler = Choices("固定轴（外旋）", "移动轴（内旋）");
-    private readonly ComboBox pattern = Choices("棋盘格", "非对称圆点阵列");
+    private readonly ComboBox pattern = Choices("棋盘格", "非对称圆点阵列", "ChArUco（ROS-Industrial 样例板）");
     private readonly ComboBox preset = Choices("自定义尺寸", "METRIC 棋盘 · 4 × 3 · 50 mm",
-        "Koide 非对称圆点 · 4 × 11 · 32 mm", "Cal2 棋盘 · 4 × 7 · 33 mm");
-    private readonly TextBlock boardHint = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(145,0,0,8) };
-    private readonly TextBlock error = new() { Foreground = System.Windows.Media.Brushes.Firebrick, TextWrapping = TextWrapping.Wrap };
+        "Koide 非对称圆点 · 4 × 11 · 32 mm", "Cal2 棋盘 · 4 × 7 · 33 mm", "Udacity 棋盘 · 9 × 6 · 格长未提供",
+        "ROS-Industrial ChArUco · 4 × 6 · 36.195 mm","KUKA-1 棋盘 · 28 × 17 · 20 mm");
+    private readonly CopyText boardHint = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(145,0,0,8) };
+    private readonly CopyText error = new() { Foreground = System.Windows.Media.Brushes.Firebrick, TextWrapping = TextWrapping.Wrap };
 
     public string Folder => folder.Text.Trim();
     public string PoseFile => poseFile.Text.Trim();
@@ -33,20 +40,24 @@ internal sealed class ImportWindow : Window
     public ImportWindow()
     {
         Title = "导入实拍图像与机器人位姿";
-        Width = 580;
+        Width = 650;
+        FontSize = 15;
         Height = 760;
         MinHeight = 490;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var pane = new StackPanel { Margin = new Thickness(20), };
-        pane.Children.Add(new TextBlock
+        pane.Children.Add(new CopyText
         {
-            Text = "图片文件名（去扩展名）须与位姿 CSV 的 id 一致。内参留空时使用标定组估计。",
+            Text = "手眼模式按照片文件名与 CSV 的 id 配对。仅相机模式直接读取图像目录。内参留空时由标定组估计。",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,12)
         });
-        void Add(string name, FrameworkElement element, Action? browse = null)
+        void Add(string name, FrameworkElement element, Action? browse = null, CopyText? fieldLabel = null)
         {
             var line = new DockPanel { Margin = new Thickness(0,0,0,7) };
-            var label = new TextBlock { Text = name, Width = 145, VerticalAlignment = VerticalAlignment.Center };
+            var label = fieldLabel ?? new CopyText();
+            label.Text = name;
+            label.Width = 145;
+            label.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(label, Dock.Left);
             line.Children.Add(label);
             if (browse != null)
@@ -60,17 +71,53 @@ internal sealed class ImportWindow : Window
             line.Children.Add(element);
             pane.Children.Add(line);
         }
-        Add("图像目录", folder, () =>
+        Add("导入用途",importMode);
+        void BrowseImages(TextBox target,string title)
         {
-            var picker = new OpenFolderDialog { Title = "选择图像目录" };
-            if (picker.ShowDialog(this) == true) folder.Text = picker.FolderName;
-        });
+            var picker = new OpenFolderDialog { Title = title };
+            if (picker.ShowDialog(this) == true) target.Text = picker.FolderName;
+        }
+        Add("图像目录",folder,() => BrowseImages(folder,"选择标定图像目录"));
+        Add("留出图目录（可选）",validationFolder,() => BrowseImages(validationFolder,"选择独立验证图像目录"));
         Add("位姿 CSV", poseFile, () => Browse(poseFile, "位姿 CSV|*.csv"));
         Add("内参（可选）", cameraPath, () => Browse(cameraPath, "相机参数|*.json;*.yaml;*.yml"));
         Add("位姿格式",format); Add("平移单位",units); Add("姿态方向",direction);
         Add("角度单位",angle); Add("欧拉角顺序",order); Add("欧拉角轴定义",euler);
+        Add("CSV 的末端坐标系",recordedEnd);
+        Add("TCP → 法兰（可选）",toolMatrix);
+        var toolHint = new CopyText
+        {
+            Text = "按行填 4 × 4 矩阵，共 16 个数。用空格、逗号或换行分隔，小数用点。左上 3 × 3 是旋转，最后一列前三个数是 TCP 原点在法兰中的 XYZ，固定用 mm。请使用实际工具偏置。",
+            Margin = new Thickness(145,0,0,7)
+        };
+        const string sampleMatrix = "1 0 0 20\n0 1 0 -10\n0 0 1 100\n0 0 0 1";
+        var example = new Expander
+        {
+            Header = "查看填写示例 · 同向，偏移 (20, −10, 100) mm",
+            Content = new CopyText
+            {
+                Text = sampleMatrix,
+                FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                Margin = new Thickness(18,5,0,4)
+            },
+            Margin = new Thickness(145,0,0,9)
+        };
+        pane.Children.Add(toolHint);
+        pane.Children.Add(example);
+        void UpdatePoseFields()
+        {
+            bool robot = importMode.SelectedIndex == 0;
+            ((FrameworkElement)validationFolder.Parent).Visibility = robot ? Visibility.Collapsed : Visibility.Visible;
+            foreach (var control in new FrameworkElement[] {poseFile,format,units,direction,angle,order,euler,recordedEnd})
+                ((FrameworkElement)control.Parent).Visibility = robot ? Visibility.Visible : Visibility.Collapsed;
+            example.Visibility = toolHint.Visibility = ((FrameworkElement)toolMatrix.Parent).Visibility = robot && recordedEnd.SelectedIndex != 0
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+        importMode.SelectionChanged += (_,_) => { UpdatePoseFields(); ExplainBoard(); };
+        recordedEnd.SelectionChanged += (_,_) => UpdatePoseFields();
+        UpdatePoseFields();
         Add("板规格预设",preset); Add("板类型",pattern);
-        Add("每排点数（列）",columns); Add("点的排数（行）",rows); Add("实际间距（mm）",spacing);
+        Add("每排点数（列）",columns); Add("点的排数（行）",rows); Add("方格边长（mm）",spacing,fieldLabel:spacingLabel);
         pane.Children.Add(boardHint);
         format.SelectionChanged += (_,_) => UpdateFormat();
         bool applying = false;
@@ -80,22 +127,33 @@ internal sealed class ImportWindow : Window
             preset.SelectedIndex = 0;
             ExplainBoard();
         }
-        pattern.SelectionChanged += (_,_) => BoardEdited();
+        pattern.SelectionChanged += (_,_) =>
+        {
+            if (applying) return;
+            if (pattern.SelectedIndex == 2) preset.SelectedIndex = 5;
+            else BoardEdited();
+        };
         columns.TextChanged += (_,_) => BoardEdited();
         rows.TextChanged += (_,_) => BoardEdited();
         spacing.TextChanged += (_,_) => BoardEdited();
         preset.SelectionChanged += (_,_) =>
         {
-            if (preset.SelectedIndex <= 0) return;
+            if (preset.SelectedIndex <= 0)
+            {
+                if (pattern.SelectedIndex == 2) pattern.SelectedIndex = 0;
+                return;
+            }
             applying = true;
             var board = preset.SelectedIndex switch
             {
-                1 => new Board(4,3,50,false), 2 => new Board(4,11,32,true), _ => new Board(4,7,33,false)
+                1 => new Board(4,3,50,false), 2 => new Board(4,11,32,true), 3 => new Board(4,7,33,false),
+                4 => new Board(9,6,1,false,true), 5 => Board.RosIndustrial,
+                _ => Board.Kuka
             };
-            pattern.SelectedIndex = board.Circles ? 1 : 0;
+            pattern.SelectedIndex = board.Charuco != null ? 2 : board.Circles ? 1 : 0;
             columns.Text = board.Columns.ToString();
             rows.Text = board.Rows.ToString();
-            spacing.Text = board.SpacingMm.ToString(CultureInfo.InvariantCulture);
+            spacing.Text = board.UnitSquares ? "" : board.SpacingMm.ToString(CultureInfo.InvariantCulture);
             applying = false;
             ExplainBoard();
         };
@@ -129,27 +187,60 @@ internal sealed class ImportWindow : Window
 
     private void ExplainBoard()
     {
+        bool circles = pattern.SelectedIndex == 1;
+        bool charuco = pattern.SelectedIndex == 2;
+        columns.IsReadOnly = rows.IsReadOnly = spacing.IsReadOnly = charuco;
+        spacingLabel.Text = circles ? "同排圆心距（mm）" : "方格边长（mm）";
+        if (charuco)
+        {
+            boardHint.Text = "固定样例板 · 5 × 7 个方格，格长 36.195 mm，标记边长 18.256 mm，字典 DICT_6X6_250。方格与标记共同确定物理点号。";
+            return;
+        }
         string count = int.TryParse(columns.Text, out var c) && c is >= 3 and <= 40 &&
             int.TryParse(rows.Text, out var r) && r is >= 3 and <= 40 ? $"共 {c*r} 个点。" : "";
-        boardHint.Text = count + (pattern.SelectedIndex == 1
-            ? "沿同一排数圆心并量中心距；相邻排横向错开半个间距。"
-            : "数棋盘内部黑白交叉点，间距填单格边长。当前检测器要求内角点行列一奇一偶。");
+        boardHint.Text = count + (circles
+            ? "量同一排相邻两圆中心的距离 d。模板的相邻排间距和横向错开量均为 d/2。例如同排 32 mm 时填 32。"
+            : "在板面上沿行或列，量相邻两个内角点的直线距离，即一个方格的边长。" + (importMode.SelectedIndex == 1
+                ? "格长未知时可留空，按一格为单位估计 K、D。" : "手眼模式要求内角点行列一奇一偶，以统一板原点。"));
     }
 
     private void Accept()
     {
         var camera = cameraPath.Text.Trim();
-        if (!Directory.Exists(Folder) || !File.Exists(PoseFile) || (camera.Length > 0 && !File.Exists(camera)))
+        bool imagesOnly = importMode.SelectedIndex == 1;
+        string validation = imagesOnly ? validationFolder.Text.Trim() : "";
+        if (validation.Length > 0 && !Directory.Exists(validation))
+        { error.Text = "所选的留出图目录不存在。"; return; }
+        if (!Directory.Exists(Folder) || (!imagesOnly && !File.Exists(PoseFile)) || (camera.Length > 0 && !File.Exists(camera)))
         { error.Text = "请检查图像目录、位姿 CSV 和内参文件。"; return; }
+        bool unitSquares = imagesOnly && pattern.SelectedIndex == 0 && string.IsNullOrWhiteSpace(spacing.Text);
         if (!int.TryParse(columns.Text, out int cols) || !int.TryParse(rows.Text, out int height) ||
-            !double.TryParse(spacing.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double mm) ||
+            !double.TryParse(unitSquares ? "1" : spacing.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double mm) ||
             cols is < 3 or > 40 || height is < 3 or > 40 || !double.IsFinite(mm) || mm <= 0)
         { error.Text = "点行列数需介于 3 和 40，间距须为正数。"; return; }
-        if (pattern.SelectedIndex == 0 && (cols+height)%2 == 0)
+        if (!imagesOnly && pattern.SelectedIndex == 0 && (cols+height)%2 == 0)
         { error.Text = "棋盘内角点行列需一奇一偶，以固定棋盘方向。"; return; }
-        Options = new(new(cols,height,mm,pattern.SelectedIndex==1), (PoseFormat)format.SelectedIndex,
+        RobotFrames? frames = null;
+        if (!imagesOnly && recordedEnd.SelectedIndex != 0)
+        {
+            double[]? offset = null;
+            if (!string.IsNullOrWhiteSpace(toolMatrix.Text))
+            {
+                try
+                {
+                    offset = Datasets.Numbers(toolMatrix.Text.Replace('\r',' ').Replace('\n',' ')).ToArray();
+                    Geometry.CheckPose(offset);
+                }
+                catch (Exception ex) when (ex is FormatException or InvalidDataException or OverflowException)
+                { error.Text = $"工具 → 法兰矩阵无效。{ex.Message}"; return; }
+            }
+            frames = new((RecordedEnd)recordedEnd.SelectedIndex,offset);
+        }
+        var board = pattern.SelectedIndex == 2 ? Board.RosIndustrial : new Board(cols,height,mm,pattern.SelectedIndex==1,unitSquares);
+        Options = new(board, (PoseFormat)format.SelectedIndex,
             units.SelectedIndex==1, angle.SelectedIndex==0, direction.SelectedIndex==1,
-            (string)order.SelectedItem, euler.SelectedIndex==1, camera.Length==0 ? null : camera);
+            (string)order.SelectedItem, euler.SelectedIndex==1, camera.Length==0 ? null : camera,imagesOnly,frames,
+            validation.Length == 0 ? null : validation);
         DialogResult = true;
     }
 }

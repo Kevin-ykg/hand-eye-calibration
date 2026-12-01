@@ -11,6 +11,24 @@ internal static class Native
     public static extern int he_detect(byte[] pixels, int width, int height, int cols, int rows,
         int circles, [Out] double[] xy);
 
+    // 数组 xy 按棋盘点序交错写入 u/v，长度为 2 × cols × rows。仅相机入口优先在原图搜索棋盘。
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int he_detect_camera(byte[] pixels, int width, int height, int cols, int rows,
+        int circles, [Out] double[] xy);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int he_detect_charuco(byte[] pixels, int width, int height, int cols, int rows,
+        double squareMm, double markerMm, int dictionary, [Out] double[] xy);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int he_view_quality(byte[] pixels, int width, int height, double[] xyz,
+        double[] xy, int cols, int rows, int circles, [Out] double[] metrics);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int he_intrinsics_model(double[] xyz, double[] xy, int count, int frames,
+        int width, int height, int radial, int tangential, [Out] double[] k, [Out] double[] d,
+        out double rms, [Out] double[] frameRms);
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     public static extern int he_intrinsics_details(double[] xyz, double[] xy, int count, int frames,
         int width, int height, [Out] double[] k, [Out] double[] d, out double rms, [Out] double[] frameRms);
@@ -30,6 +48,10 @@ internal static class Native
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     public static extern int he_undistort(byte[] pixels, int width, int height, double[] k,
         double[] d, [Out] byte[] output);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int he_grid_straightness(double[] xy, int cols, int rows, double[] k, double[] d,
+        out double rawRms, out double correctedRms);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     public static extern int he_project(double[] xyz, int count, double[] pose, double[] k,
