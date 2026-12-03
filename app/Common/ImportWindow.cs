@@ -12,6 +12,8 @@ internal sealed class ImportWindow : Window
     private readonly TextBox validationFolder = new();
     private readonly TextBox poseFile = new();
     private readonly TextBox cameraPath = new();
+    private readonly TextBox cameraId = new(), lens = new(), focus = new(), roi = new(),
+        baseId = new(), toolId = new(), skew = new() { Text = "20" };
     private readonly ComboBox importMode = Choices("手眼标定 · 图像与位姿", "仅相机标定 · 图像");
     private readonly ComboBox recordedEnd = Choices("按原记录末端", "法兰", "工具 TCP");
     private readonly TextBox toolMatrix = new() { AcceptsReturn = true, MinLines = 2, MaxLines = 5,
@@ -119,6 +121,20 @@ internal sealed class ImportWindow : Window
         Add("板规格预设",preset); Add("板类型",pattern);
         Add("每排点数（列）",columns); Add("点的排数（行）",rows); Add("方格边长（mm）",spacing,fieldLabel:spacingLabel);
         pane.Children.Add(boardHint);
+        int captureStart = pane.Children.Count;
+        pane.Children.Add(new CopyText { Text = "核对靶板平整度、实测间距、安装、对焦及曝光。机器人停稳后成对采集，覆盖工作距离、画面边缘和多条转轴。", TextWrapping = TextWrapping.Wrap });
+        Add("相机型号／序列号",cameraId); Add("镜头",lens); Add("焦点／锁定位置",focus);
+        Add("ROI x y 宽 高 (px)",roi); Add("机器人基座 ID",baseId); Add("当前工具 ID",toolId);
+        Add("同步时间容差 (ms)",skew);
+        var captureFields = new StackPanel { Margin = new Thickness(8) };
+        while (pane.Children.Count > captureStart)
+        {
+            var field = pane.Children[captureStart];
+            pane.Children.RemoveAt(captureStart);
+            captureFields.Children.Add(field);
+        }
+        captureFields.Children.Add(new CopyText { Text = "位姿 CSV 可附 image_trigger/pose_trigger 或同一时基的 exposure_ms/pose_ms。空白记录显示时间未核验。实际分辨率由解码读取。", TextWrapping = TextWrapping.Wrap });
+        pane.Children.Add(new Expander { Header = "工位采集记录与同步要求", Content = captureFields, Margin = new Thickness(0,6,0,10) });
         format.SelectionChanged += (_,_) => UpdateFormat();
         bool applying = false;
         void BoardEdited()
@@ -237,10 +253,24 @@ internal sealed class ImportWindow : Window
             frames = new((RecordedEnd)recordedEnd.SelectedIndex,offset);
         }
         var board = pattern.SelectedIndex == 2 ? Board.RosIndustrial : new Board(cols,height,mm,pattern.SelectedIndex==1,unitSquares);
+        CaptureProfile capture;
+        try
+        {
+            int[]? bounds = string.IsNullOrWhiteSpace(roi.Text) ? null :
+                Datasets.Numbers(roi.Text).Select(value => value == Math.Truncate(value) ? checked((int)value) :
+                    throw new FormatException("ROI 须为整数像素。")).ToArray();
+            if (!double.TryParse(skew.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var maxSkew))
+                throw new FormatException("同步时间容差请填写毫秒数，小数点用点。");
+            capture = new(cameraId.Text.Trim(), lens.Text.Trim(), focus.Text.Trim(), bounds,
+                baseId.Text.Trim(), toolId.Text.Trim(), maxSkew);
+            capture.Validate();
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidDataException or OverflowException)
+        { error.Text = ex.Message; return; }
         Options = new(board, (PoseFormat)format.SelectedIndex,
             units.SelectedIndex==1, angle.SelectedIndex==0, direction.SelectedIndex==1,
             (string)order.SelectedItem, euler.SelectedIndex==1, camera.Length==0 ? null : camera,imagesOnly,frames,
-            validation.Length == 0 ? null : validation);
+            validation.Length == 0 ? null : validation, capture);
         DialogResult = true;
     }
 }

@@ -9,7 +9,8 @@ internal sealed record AccuracyComparison(AccuracyRow Baseline, AccuracyRow Cand
     int BaselineValid, int TrialValid, int BaselineTraining, int TrialTraining, double? CameraTrainingRms,
     (double Mm, double Deg)? TrialReference)
 {
-    internal static AccuracyComparison Calculate(Run baseline, Detections observations, AccuracyTrial experiment)
+    internal static AccuracyComparison Calculate(Run baseline, Detections observations, AccuracyTrial experiment,
+        CancellationToken token = default)
     {
         var data = baseline.Dataset;
         var trial = observations with
@@ -22,10 +23,10 @@ internal sealed record AccuracyComparison(AccuracyRow Baseline, AccuracyRow Cand
         var cameraFit = experiment == AccuracyTrial.FixedK3
             ? Calibration.EstimateCamera(data.Board, trial, DistortionFit.FixedK3) : null;
         var camera = cameraFit?.Camera ?? baseline.Camera;
-        Calibration.Observe(data.Board, trial, camera);
+        Calibration.Observe(data.Board,trial,camera,token);
         var fit = Calibration.Fit(baseline.Setup, trial, useHoraud: experiment == AccuracyTrial.Horaud);
         // 对照窗口只比较共同留出帧和参考外参。SPIRIT 标注绑定作者去畸变域，不能跨 K 复用。
-        var run = Calibration.Verify(data with { Independent = null }, baseline.Setup, trial, camera, fit);
+        var run = Calibration.Verify(data with { Independent = null },baseline.Setup,trial,camera,fit,token);
         var original = baseline.Holdout.Where(f => f.Reprojected != null).ToDictionary(f => f.Frame.Id);
         var alternative = run.Holdout.Where(f => f.Reprojected != null).ToDictionary(f => f.Frame.Id);
         var ids = original.Keys.Intersect(alternative.Keys).ToArray();

@@ -20,6 +20,7 @@ internal sealed class Observation(Frame frame, bool heldOut)
     public double? Millimetres { get; set; }
     public double? Degrees { get; set; }
     public double? Pixels { get; set; }
+    internal Observation Copy() => (Observation)MemberwiseClone();
 }
 
 internal record Detections(List<Observation> Frames, int Width, int Height, CameraImageQuality Quality)
@@ -46,7 +47,7 @@ internal record Run(Dataset Dataset, Setup Setup, Camera Camera, double[] Extrin
 
 internal static class Calibration
 {
-    public static Detections Detect(Dataset data, IProgress<string>? progress = null)
+    public static Detections Detect(Dataset data, IProgress<string>? progress = null, CancellationToken token = default)
     {
         if (data.Board.Columns < 3 || data.Board.Rows < 3 || data.Board.Columns > 40 ||
             data.Board.Rows > 40 || !double.IsFinite(data.Board.SpacingMm) || data.Board.SpacingMm <= 0)
@@ -66,6 +67,7 @@ internal static class Calibration
         {
             foreach (var obs in observations.Where(o => !o.HeldOut))
             {
+                token.ThrowIfCancellationRequested();
                 try
                 {
                     var first = Datasets.Image(obs.Frame.Image);
@@ -75,8 +77,10 @@ internal static class Calibration
                 catch (Exception e) when (e is IOException or NotSupportedException or FileFormatException) { }
             }
         }
+        if (width > 0 && height > 0) data.Capture?.CheckDimensions(width,height);
         int completed = 0;
-        Parallel.ForEach(observations, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount) }, obs =>
+        Parallel.ForEach(observations, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount),
+            CancellationToken = token }, obs =>
         {
             byte[]? gray = null;
             try
@@ -152,11 +156,12 @@ internal static class Calibration
             training.Select((o, i) => (o.Frame.Id, Error: frameRms[i])).ToDictionary(f => f.Id, f => f.Error));
     }
 
-    public static void Observe(Board board, Detections detections, Camera camera)
+    public static void Observe(Board board, Detections detections, Camera camera, CancellationToken token = default)
     {
         var xyz = board.Points;
         foreach (var obs in detections.Frames.Where(o => o.Detected != null))
         {
+            token.ThrowIfCancellationRequested();
             if (FitBoardPose(xyz, obs.Detected!, camera) is {} fit)
             {
                 (obs.CameraFromBoard, obs.RotationVector, obs.Reprojected) = fit;
@@ -190,13 +195,15 @@ internal static class Calibration
         return new(x, mount);
     }
 
-    public static Run Verify(Dataset data, Setup setup, Detections detections, Camera camera, HandEyeFit fit)
+    public static Run Verify(Dataset data, Setup setup, Detections detections, Camera camera, HandEyeFit fit,
+        CancellationToken token = default)
     {
         var (x, mount) = fit;
         var observations = detections.Frames;
         var xyz = data.Board.Points;
         foreach (var obs in observations.Where(f => f.ImageMatchesCamera))
         {
+            token.ThrowIfCancellationRequested();
             // 解 Y = Qᵢ X Cᵢ 得到预测板位姿 Cᵢ。此处只读取机器人位姿；
             // 下方才用本帧检测和 PnP 做比较，留出图的视觉信息不会进入预测链。
             var predict = Geometry.Multiply(Geometry.Inverse(

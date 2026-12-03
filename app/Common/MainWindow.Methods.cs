@@ -102,7 +102,10 @@ public partial class MainWindow
         if (accuracyResults.ContainsKey(experiment) || result == null || detections == null) return;
         var (baseline, detected) = (result, detections);
         Status.Text = "正在用标定组计算对照方案并预测留出帧…";
-        accuracyResults[experiment] = await Task.Run(() => AccuracyComparison.Calculate(baseline, detected, experiment));
+        var token = operation?.Token ?? default;
+        var comparison = await Task.Run(() => AccuracyComparison.Calculate(baseline,detected,experiment,token),token);
+        token.ThrowIfCancellationRequested();
+        accuracyResults[experiment] = comparison;
         Status.Text = "对照完成，可在「方法与精度」查看共同留出帧的误差";
     }
 

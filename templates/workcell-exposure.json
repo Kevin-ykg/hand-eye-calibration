@@ -1,0 +1,25 @@
+{
+  "FrameId": "capture-0001",
+  "BaseId": "base-01",
+  "EndFrame": "flange",
+  "ToolId": null,
+  "LengthUnit": "mm",
+  "Matrix": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+  ]
+}

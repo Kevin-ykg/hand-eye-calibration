@@ -10,6 +10,7 @@
   <Folder Name="/文档/">
     <File Path="README.md" />
     <File Path="docs/guide.md" />
+    <File Path="docs/workcell.md" />
     <File Path="docs/calibration.md" />
     <File Path="docs/accuracy.md" />
     <File Path="docs/sources.md" />

@@ -283,6 +283,7 @@ public partial class MainWindow
         MatrixCard(SectionBody, new("PnP 板","相机",pose), check: false);
         if (obs.Reprojected != null)
             Body(SectionBody, $"本帧 PnP 重投影 RMS  {Calibration.PixelError(obs.Detected!,obs.Reprojected):F3} px。");
+        AddPnpDiagnostics(obs,camera!);
     }
 
     private void BuildRobot(Observation? obs)
@@ -298,6 +299,7 @@ public partial class MainWindow
                 Section("原始机器人记录");
                 TextBlockPath(SectionBody, input.File);
                 Body(SectionBody, input.Convention);
+                Body(SectionBody, input.Sync);
                 SectionBody.Children.Add(new Expander
                 {
                     Header = "查看原始数值", Margin = new Thickness(0,4,0,8),
@@ -385,11 +387,12 @@ public partial class MainWindow
 
     private void BuildHandEye(Observation? obs)
     {
+        AddMotionDiagnostics();
         bool onHand = setup == Setup.EyeInHand;
         if (handEye is {} fit && data?.ToolFrames is {} frames)
         {
             var installed = onHand ? fit.Extrinsic : fit.BoardMount;
-            var inTool = frames.ToolFromMounted(installed) ?? (frames.Recorded == RecordedEnd.Tcp ? installed : null);
+            var inTool = frames.ToolFromMounted(installed);
             if (inTool != null)
             {
                 string name = onHand ? "相机" : "标定板";
@@ -506,6 +509,7 @@ public partial class MainWindow
         if (result.PlaneMm is {} plane) Body(SectionBody,$"独立四视图平面度  {plane:F2} mm");
         if (result.Reference is {} reference) Body(SectionBody,$"作者参考外参差  {reference.Mm:F2} mm · {reference.Deg:F2}°");
         if (result.IndependentIssue is {} issue) Body(SectionBody,issue);
+        AddValidationDiagnostics(holdout);
     }
 
     private void AddPointDetails(Observation obs)

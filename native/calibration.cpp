@@ -434,6 +434,54 @@ API he_pnp(const double* xyz, const double* xy, int count, const double* k,
     return he_pnp_details(xyz, xy, count, k, d, output, nullptr);
 }
 
+// IPPE 单独列出平面双解。每个候选占 16 个行优先元素，RMS 按检测点的二维距离计算。
+API he_pnp_alternatives(const double* xyz, const double* xy, int count, const double* k,
+                        const double* d, double* output, double* rms)
+{
+    try
+    {
+        auto board = object_points(xyz,count);
+        std::vector<Point2f> measured;
+        for (int i = 0; i < count; ++i)
+            measured.emplace_back(static_cast<float>(xy[2*i]),static_cast<float>(xy[2*i+1]));
+        std::vector<Vec3d> axes, offsets;
+        solvePnPGeneric(board,measured,Matx33d(k),Vec<double,8>(d),axes,offsets,false,SOLVEPNP_IPPE);
+        int valid = 0;
+        for (size_t trial = 0; trial < axes.size() && valid < 2; ++trial)
+        {
+            Matx33d r;
+            Rodrigues(axes[trial],r);
+            const Pose pose = pack(r,offsets[trial]);
+            if (!checkRange(Mat(pose)) || std::any_of(board.begin(),board.end(),[&](const Point3f& p)
+                { return (pose * Vec4d(p.x,p.y,p.z,1))[2] <= 0; })) continue;
+            std::vector<Point2f> projection;
+            projectPoints(board,axes[trial],offsets[trial],Matx33d(k),Vec<double,8>(d),projection);
+            const auto error = norm(projection,measured,NORM_L2) / std::sqrt(count);
+            if (!std::isfinite(error)) continue;
+            std::copy_n(pose.val,16,output+16*valid);
+            rms[valid++] = error;
+        }
+        return valid;
+    }
+    catch (...) { return -1; }
+}
+
+// 原图单点反畸变，输出深度为 1 的相机射线坐标 x/y。托管端正向投影检查收敛。
+API he_unproject(const double* uv, const double* k, const double* d, double* xy)
+{
+    try
+    {
+        const std::vector<Point2d> source{Point2d(uv[0],uv[1])};
+        std::vector<Point2d> ray;
+        undistortPoints(source,ray,Matx33d(k),Vec<double,8>(d),noArray(),noArray(),
+                        TermCriteria(TermCriteria::COUNT | TermCriteria::EPS,50,1e-9));
+        xy[0] = ray[0].x;
+        xy[1] = ray[0].y;
+        return std::isfinite(xy[0]) && std::isfinite(xy[1]) ? 1 : 0;
+    }
+    catch (...) { return -1; }
+}
+
 // 输入输出均为原分辨率、紧密排列的 BGRA8 图像。用原 K 输出，便于同位置比较。
 API he_undistort(const unsigned char* pixels, int width, int height,
                  const double* k, const double* d, unsigned char* output)
@@ -511,6 +559,40 @@ API he_project(const double* xyz, int count, const double* pose, const double* k
     catch (...) { return -1; }
 }
 
+// 奇异值表示相对旋转向量在三条主方向上的综合激励（rad）。
+static Mat rotation_excitation(const std::vector<Mat>& rotations)
+{
+    int count = static_cast<int>(rotations.size());
+    Mat excitation(count-1,3,CV_64F), singular;
+    for (int i = 1; i < count; ++i)
+    {
+        Vec3d axis;
+        Rodrigues(rotations[0].t()*rotations[i],axis);
+        std::copy_n(axis.val,3,excitation.ptr<double>(i-1));
+    }
+    SVD::compute(excitation,singular);
+    return singular;
+}
+
+API he_rotation_excitation(const double* robot, int count, int fixed_camera, double* degrees)
+{
+    try
+    {
+        if (count < 4) return 0;
+        std::vector<Mat> rotations;
+        for (int i = 0; i < count; ++i)
+        {
+            Pose g(robot+16*i);
+            if (fixed_camera) g = g.inv(DECOMP_SVD);
+            rotations.emplace_back(rotation(g),true);
+        }
+        const Mat singular = rotation_excitation(rotations);
+        for (int i = 0; i < 3; ++i) degrees[i] = singular.at<double>(i)*180/CV_PI;
+        return checkRange(singular) ? 1 : -1;
+    }
+    catch (...) { return -1; }
+}
+
 // 两种安装方式共用相对运动方程。手外模式将 T_基座_末端 取反后送入求解器。
 static int fit_hand_eye(const double* robot, const double* target, int count, int fixed_camera,
                         double* output, HandEyeCalibrationMethod method)
@@ -529,15 +611,7 @@ static int fit_hand_eye(const double* robot, const double* target, int count, in
             boardR.emplace_back(rotation(c), true);
             boardT.emplace_back(translation(c), true);
         }
-        Mat excitation(count-1, 3, CV_64F), singular;
-        for (int i = 1; i < count; ++i)
-        {
-            Vec3d axis;
-            Rodrigues(handR[0].t() * handR[i], axis);
-            auto* row = excitation.ptr<double>(i-1);
-            std::copy_n(axis.val, 3, row);
-        }
-        SVD::compute(excitation, singular);
+        const Mat singular = rotation_excitation(handR);
         // 第二条独立运动轴的综合激励至少约 1 度。
         if (singular.at<double>(1) < .0174532925) return -2;
         Matx33d r;

@@ -1,0 +1,13 @@
+﻿trial_id,point_id,location,evidence,reference_source,actual_source,pick_success,pred_x,pred_y,pred_z,ref_x,ref_y,ref_z,actual_x,actual_y,actual_z,pred_rx,pred_ry,pred_rz,ref_rx,ref_ry,ref_rz,actual_rx,actual_ry,actual_rz
+1-1,center,中心,demo,independent_gauge,independent_gauge,1,-12.42226,746.36284,595.17605,-12.67226,746.71284,594.72605,-12.24226,746.81284,594.98605,,,,,,,,,
+1-2,center,中心,demo,independent_gauge,independent_gauge,1,-12.42226,746.36284,595.17605,-12.67226,746.71284,594.72605,-12.10226,746.75284,594.98605,,,,,,,,,
+2-1,nw,左上,demo,independent_gauge,independent_gauge,1,-31.42308,756.97738,558.75764,-31.67308,757.32738,558.30764,-31.24308,757.42738,558.56764,,,,,,,,,
+2-2,nw,左上,demo,independent_gauge,independent_gauge,1,-31.42308,756.97738,558.75764,-31.67308,757.32738,558.30764,-31.10308,757.36738,558.56764,,,,,,,,,
+3-1,ne,右上,demo,independent_gauge,independent_gauge,1,-50.04524,735.88652,611.75189,-50.29524,736.23652,611.30189,-49.86524,736.33652,611.56189,,,,,,,,,
+3-2,ne,右上,demo,independent_gauge,independent_gauge,1,-50.04524,735.88652,611.75189,-50.29524,736.23652,611.30189,-49.72524,736.27652,611.56189,,,,,,,,,
+4-1,sw,左下,demo,independent_gauge,independent_gauge,1,25.20071,756.83916,578.6002,24.95071,757.18916,578.1502,25.38071,757.28916,578.4102,,,,,,,,,
+4-2,sw,左下,demo,independent_gauge,independent_gauge,1,25.20071,756.83916,578.6002,24.95071,757.18916,578.1502,25.52071,757.22916,578.4102,,,,,,,,,
+5-1,se,右下,demo,independent_gauge,independent_gauge,1,6.57855,735.7483,631.59445,6.32855,736.0983,631.14445,6.75855,736.1983,631.40445,,,,,,,,,
+5-2,se,右下,demo,independent_gauge,independent_gauge,1,6.57855,735.7483,631.59445,6.32855,736.0983,631.14445,6.89855,736.1383,631.40445,,,,,,,,,
+6-1,high,另一高度,demo,independent_gauge,independent_gauge,1,-11.05169,735.12868,591.18665,-11.30169,735.47868,590.73665,-10.87169,735.57868,590.99665,,,,,,,,,
+6-2,high,另一高度,demo,independent_gauge,independent_gauge,0,-11.05169,735.12868,591.18665,-11.30169,735.47868,590.73665,-10.73169,735.51868,590.99665,,,,,,,,,

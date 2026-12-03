@@ -28,6 +28,7 @@ public sealed class PhotoViewport : FrameworkElement
     private bool dragging;
 
     internal event Action<int>? PointPicked;
+    internal event Action<Point>? ImageClicked;
     internal event Action? ViewChanged;
     internal event Action? PixelPositionChanged;
     internal double PixelScale => scale * VisualTreeHelper.GetDpi(this).DpiScaleX;
@@ -210,9 +211,22 @@ public sealed class PhotoViewport : FrameworkElement
     {
         base.OnMouseLeftButtonUp(e);
         if (pressed == null) return;
-        if (!dragging) Pick(e.GetPosition(this));
+        if (!dragging)
+        {
+            var cursor = e.GetPosition(this);
+            Pick(cursor);
+            PickImage(cursor);
+        }
         ReleaseMouseCapture();
         e.Handled = true;
+    }
+
+    internal void PickImage(Point cursor)
+    {
+        if (image == null || rightComparison != null || ImageClicked == null) return;
+        var uv = ImageAt(cursor);
+        if (uv.X >= 0 && uv.Y >= 0 && uv.X <= image.PixelWidth-1 && uv.Y <= image.PixelHeight-1)
+            ImageClicked(uv);
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)

@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private Run? result;
     private readonly Dictionary<AccuracyTrial, AccuracyComparison> accuracyResults = new();
     private bool busy, reveal;
+    private CancellationTokenSource? operation;
     private int point;
     private BitmapSource? photoBitmap;
     private string? photoPath;
@@ -71,9 +72,19 @@ public partial class MainWindow : Window
 
     internal void LoadSample() => SetData(Datasets.Sample(setup));
 
+    private void WorkcellClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var window = new WorkcellWindow(setup,null) { Owner = this };
+            window.ShowDialog();
+        }
+        catch (Exception error) { ShowError(error); }
+    }
+
     private async void SampleClicked(object sender, RoutedEventArgs e)
     {
-        try { LoadSample(); await Work(CheckImages); }
+        try { await OpenDataset(() => Datasets.Sample(setup)); }
         catch (Exception error) { ShowError(error); }
     }
 
@@ -84,12 +95,30 @@ public partial class MainWindow : Window
         {
             if (dialog.ShowDialog() == true)
             {
-                SetData(Datasets.Import(dialog.Folder, dialog.PoseFile, dialog.Options));
-                await Work(CheckImages);
+                var (folder,csv,options) = (dialog.Folder,dialog.PoseFile,dialog.Options);
+                await OpenDataset(() => Datasets.Import(folder,csv,options));
             }
         }
         catch (Exception error) { ShowError(error); }
     }
+
+    private Task OpenDataset(Func<Dataset> read) => Work(async progress =>
+    {
+        var token = operation!.Token;
+        var next = await Task.Run(read,token);
+        Detections found;
+        try { found = await Task.Run(() => Calibration.Detect(next,progress,token),token); }
+        catch (InvalidDataException error) when (next.Issues.Count > 0)
+        {
+            throw new InvalidDataException(error.Message + "\n\n" +
+                string.Join("\n",next.Issues.Take(12)),error);
+        }
+        token.ThrowIfCancellationRequested();
+        SetData(next);
+        detections = found;
+        LoadFrames(found.Frames);
+        await CheckImages(progress);
+    });
 
     private void SetData(Dataset dataset)
     {
@@ -151,7 +180,10 @@ public partial class MainWindow : Window
     {
         if (detections != null) return;
         var dataset = data ?? throw new InvalidOperationException("请先加载数据。");
-        detections = await Task.Run(() => Calibration.Detect(dataset, progress));
+        var token = operation?.Token ?? default;
+        var found = await Task.Run(() => Calibration.Detect(dataset,progress,token),token);
+        token.ThrowIfCancellationRequested();
+        detections = found;
         LoadFrames(detections.Frames);
     }
 
@@ -164,7 +196,10 @@ public partial class MainWindow : Window
         var detected = detections!;
         var reference = data.Camera;
         var model = RequestedFit;
-        cameraReview = await Task.Run(() => IntrinsicsReview.Calculate(board, detected, reference, model));
+        var token = operation?.Token ?? default;
+        var review = await Task.Run(() => IntrinsicsReview.Calculate(board,detected,reference,model),token);
+        token.ThrowIfCancellationRequested();
+        cameraReview = review;
         Status.Text = $"相机参数估计完成 · {cameraReview.Selected.FrameRms.Count} 帧 · RMS {cameraReview.Selected.Rms:F3} px" +
             (detected.Quality.Passed ? "" : " · 请查看采集质量提示");
     }
@@ -213,11 +248,15 @@ public partial class MainWindow : Window
         await EnsureCamera(progress);
         Status.Text = "正在为每张有效照片求板位姿";
         var (board, detected, camera) = (data!.Board, detections!, FormalCamera!);
-        await Task.Run(() => Calibration.Observe(board, detected, camera));
+        var token = operation?.Token ?? default;
+        var working = detected with { Frames = detected.Frames.Select(frame => frame.Copy()).ToList() };
+        await Task.Run(() => Calibration.Observe(board,working,camera,token),token);
+        token.ThrowIfCancellationRequested();
+        detections = working;
         observed = true;
-        FrameTable.Items.Refresh();
+        LoadFrames(working.Frames);
         if (Selected?.CameraFromBoard == null)
-            SelectFrame(detected.Frames.FirstOrDefault(f => f.CameraFromBoard != null));
+            SelectFrame(working.Frames.FirstOrDefault(f => f.CameraFromBoard != null));
         Status.Text = "已完成单帧 PnP";
     }
 
@@ -228,7 +267,10 @@ public partial class MainWindow : Window
         await EnsurePnp(progress);
         Status.Text = "正在用有效标定帧求解手眼刚体变换";
         var detected = detections!;
-        handEye = await Task.Run(() => Calibration.Fit(setup, detected));
+        var token = operation?.Token ?? default;
+        var fit = await Task.Run(() => Calibration.Fit(setup,detected),token);
+        token.ThrowIfCancellationRequested();
+        handEye = fit;
         Status.Text = "已求出手眼变换与板安装关系";
     }
 
@@ -237,8 +279,13 @@ public partial class MainWindow : Window
         if (result != null) return;
         Status.Text = "正在用冻结的手眼变换预测各帧";
         var (dataset, detected, camera, fit) = (data!, detections!, FormalCamera!, handEye!);
-        result = await Task.Run(() => Calibration.Verify(dataset, setup, detected, camera, fit));
-        FrameTable.Items.Refresh();
+        var token = operation?.Token ?? default;
+        var working = detected with { Frames = detected.Frames.Select(frame => frame.Copy()).ToList() };
+        var verified = await Task.Run(() => Calibration.Verify(dataset,setup,working,camera,fit,token),token);
+        token.ThrowIfCancellationRequested();
+        result = verified;
+        detections = working;
+        LoadFrames(working.Frames);
         Status.Text = "已完成留出验证，可先观察橙圈，再显示实测";
     }
 
@@ -246,17 +293,31 @@ public partial class MainWindow : Window
     {
         if (busy) return;
         busy = true;
+        using var cancellation = new CancellationTokenSource();
+        operation = cancellation;
         Actions.IsEnabled = Steps.IsEnabled = FrameTable.IsEnabled = InspectorTabs.IsEnabled = false;
         NextButton.IsEnabled = false;
         BusyBar.Visibility = Visibility.Visible;
-        try { await action(new Progress<string>(message => { if (busy) Status.Text = message; })); }
+        CancelWorkButton.IsEnabled = true;
+        CancelWorkButton.Visibility = Visibility.Visible;
+        try { await action(new Progress<string>(message =>
+            { if (operation == cancellation && !cancellation.IsCancellationRequested) Status.Text = message; })); }
         finally
         {
+            operation = null;
             busy = false;
             Actions.IsEnabled = Steps.IsEnabled = FrameTable.IsEnabled = InspectorTabs.IsEnabled = true;
             BusyBar.Visibility = Visibility.Collapsed;
+            CancelWorkButton.Visibility = Visibility.Collapsed;
             RefreshLesson();
         }
+    }
+
+    private void CancelWorkClicked(object sender, RoutedEventArgs e)
+    {
+        CancelWorkButton.IsEnabled = false;
+        operation?.Cancel();
+        Status.Text = "已请求取消，等待当前计算返回";
     }
 
     private async void NextClicked(object sender, RoutedEventArgs e)
@@ -406,6 +467,7 @@ public partial class MainWindow : Window
 
     private void ShowError(Exception error)
     {
+        if (error is OperationCanceledException) { Status.Text = "已取消处理"; return; }
         Status.Text = error.Message;
         MessageBox.Show(this, error.Message, "手眼标定", MessageBoxButton.OK, MessageBoxImage.Warning);
     }

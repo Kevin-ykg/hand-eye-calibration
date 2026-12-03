@@ -49,6 +49,8 @@
 4. 棋盘的「方格边长」是板面上沿同一行或同一列相邻内角点间的距离。手眼模式要求内角点行列一奇一偶，用黑白格统一 180° 朝向。非对称圆点的「同排圆心距」是同一排相邻圆心之间的距离 d。程序按相邻排间距 d/2、横向错开量 d/2 生成板点。例如同排圆心距 32 mm 时填 32，相邻排距和横向错开量各为 16 mm。可加载已有的针孔参数，或让程序用标定组估计。畸变顺序为 `k1,k2,p1,p2,k3,k4,k5,k6`，可填 0、4、5 或 8 项。[内参模板](../templates/camera.json)
 5. 一键标定后查看留出误差、三维坐标轴及矩阵。导出三件文件。JSON 保存变换、内参、标定板坐标、分组和实际参与求解的帧号。CSV 保存逐帧状态、误差和统一后的机器人位姿。HTML 可直接打开。
 
+完成手眼标定后，在「工位应用」加载导出的 `extrinsic.json`。同次导出的 `frames.csv` 可提供标定帧的曝光位姿。工位可按计算坐标播放夹爪进退，教学 UR5 另行用于整臂可达性和场景箱体检查。操作、字段和文件用途见 [工位应用操作手册](workcell.md)。
+
 ## 数学约定与验证
 
 `T_A_B` 作用于列向量，将 B 中的坐标变换到 A。应用内部以毫米存储平移。机器人姿态 G 为 `T_base_end_effector`，PnP 的 C 为 `T_camera_target`。眼在手上将 G、C 输入 Park，解得 X 为 `T_end_effector_camera`，标定板固定关系为 GXC。眼在手外将 G 的逆与 C 输入 Park，解得 X 为 `T_base_camera`，标定板固定关系为 G⁻¹XC。安装关系用标定组各帧的平移与对齐符号的单位四元数求平均。
@@ -73,11 +75,11 @@
    .\tools\stage-release.ps1
    ```
 
-4. 在项目根目录执行下列示例可通过正常窗口路径运行实拍验收。成功时输出目录含 `verified.txt`、报告和快照；失败时查看 `failure.txt`。教学验收还检查放大黑白边界的实际像素、不同 DPI 的选点、直接投影与叠图的一致性，以及两种精度对照。将参数改成 `--verify-sample` 可单独运行一键标定流程。
+4. 在项目根目录执行下列示例可通过正常窗口路径运行实拍和工位验收。成功时输出目录含 `verified.txt`、报告和快照，失败时查看 `failure.txt`。教学验收还检查放大黑白边界的实际像素、不同 DPI 的选点、直接投影与叠图的一致性，以及两种精度对照。使用 `--verify-learning` 可运行教学验收，`--verify-sample` 可单独运行一键标定。
 
    ```powershell
-   .\release\EyeInHand.exe --verify-learning build\manual-check\EyeInHand
-   .\release\EyeToHand.exe --verify-learning build\manual-check\EyeToHand
+   .\release\EyeInHand.exe --verify-workcell build\manual-check\EyeInHand
+   .\release\EyeToHand.exe --verify-workcell build\manual-check\EyeToHand
    ```
 
 5. 调试时把所需的 WPF 应用设为启动项目，选择 x64 Debug，在 C# 项目调试配置中启用本机代码调试。可在 `Calibration.Observe` 和 `he_pnp_details` 两处设置断点。通过 VS「调试 → 窗口 → 模块」查看实际加载的 `HandEyeNative.dll` 路径和符号。Debug 应用目录应含同次构建的 `HandEyeNative.pdb` 和 `opencv_world4120d.dll`；Release 随附 `opencv_world4120.dll`。

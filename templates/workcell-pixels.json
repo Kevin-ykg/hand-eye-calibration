@@ -1,0 +1,13 @@
+{
+  "FrameId": "capture-0001",
+  "Domain": "raw",
+  "Center": [
+    320,
+    240
+  ],
+  "Direction": [
+    350,
+    240
+  ],
+  "HeightMm": 8
+}

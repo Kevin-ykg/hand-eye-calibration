@@ -99,12 +99,14 @@
     </Border>
     <DockPanel Grid.Row="1" Margin="14,0" VerticalAlignment="Center">
       <StackPanel x:Name="Actions" Orientation="Horizontal" DockPanel.Dock="Left">
+        <Button Content="工位应用" Click="WorkcellClicked"/>
         <Button Content="加载实拍样例" Click="SampleClicked"/>
         <Button Content="导入图像与位姿" Click="ImportClicked"/>
         <Button x:Name="RunButton" Content="一键标定" Background="#086E74" Foreground="White"
                 ToolTip="完成五步计算并定位首张有效留出帧" Click="RunClicked" IsEnabled="False"/>
         <Button x:Name="ExportButton" Content="导出结果" Click="ExportClicked" IsEnabled="False"/>
       </StackPanel>
+      <Button x:Name="CancelWorkButton" DockPanel.Dock="Left" Content="取消处理" Click="CancelWorkClicked" Visibility="Collapsed"/>
       <local:CopyText x:Name="DatasetTitle" Foreground="#456779" VerticalAlignment="Center" HorizontalAlignment="Right"
                  Text="选择一个数据集开始"/>
     </DockPanel>

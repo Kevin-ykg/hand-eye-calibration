@@ -1,0 +1,13 @@
+﻿trial_id,point_id,location,evidence,reference_source,actual_source,pick_success,pred_x,pred_y,pred_z,ref_x,ref_y,ref_z,actual_x,actual_y,actual_z,pred_rx,pred_ry,pred_rz,ref_rx,ref_ry,ref_rz,actual_rx,actual_ry,actual_rz
+1-1,point-1,中心,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+1-2,point-1,中心,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+2-1,point-2,左上,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+2-2,point-2,左上,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+3-1,point-3,右上,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+3-2,point-3,右上,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+4-1,point-4,左下,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+4-2,point-4,左下,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+5-1,point-5,右下,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+5-2,point-5,右下,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+6-1,point-6,另一高度,field,taught_touch,,,,,,,,,,,,,,,,,,,,
+6-2,point-6,另一高度,field,taught_touch,,,,,,,,,,,,,,,,,,,,

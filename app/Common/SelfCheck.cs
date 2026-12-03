@@ -87,7 +87,29 @@ internal static class SelfCheck
             var dataset = Datasets.Import(scratch, csv, new(new(4,3,50,false), PoseFormat.RotationVector,
                 true, false, false, "XYZ", false, null));
             Require(dataset.Frames.Count == 1 && dataset.Frames[0].Robot[3] == 1000 &&
-                dataset.Issues.Count == 2, "图像、位姿错配或单位转换检查失败。");
+                dataset.Frames[0].Input?.Sync == "时间未核验" && dataset.Issues.Count == 2,
+                "图像、位姿错配、旧版时间状态或单位转换检查失败。");
+            File.WriteAllText(csv,"id,x,y,z,rx,ry,rz,image_trigger,pose_trigger,exposure_ms,pose_ms\n" +
+                "000,1,2,3,0,0,0,a,a,300,302\n001,1,2,3,0,0,0,b,c,500,501\n" +
+                "002,1,2,3,0,0,0,,,800,900\n");
+            var timed = Datasets.Import(scratch,csv,new(new(4,3,50,false),PoseFormat.RotationVector,
+                true,false,false,"XYZ",false,null));
+            Require(timed.Frames.Count == 1 && timed.Frames[0].Input!.Sync.Contains("Δt 2") &&
+                timed.Issues.Any(s => s.Contains("触发号")) && timed.Issues.Any(s => s.Contains("超过容差")),
+                "曝光与位姿的同步核验失败。");
+            string cameraPath = Path.Combine(scratch,"camera.json");
+            const string cameraJson = "{\"Width\":640,\"Height\":480,\"K\":[500,0,320,0,500,240,0,0,1],\"D\":[0,0,0,0]";
+            try
+            {
+                File.WriteAllText(cameraPath,cameraJson+"}");
+                Require(Datasets.ReadCamera(cameraPath).D.Length == 8,"旧版相机 JSON 未兼容。");
+                File.WriteAllText(cameraPath,cameraJson+",\"distortion_model\":\"equidistant\"}");
+                bool rejectedModel = false;
+                try { Datasets.ReadCamera(cameraPath); }
+                catch (InvalidDataException e) when (e.Message.Contains("不兼容")) { rejectedModel = true; }
+                Require(rejectedModel,"鱼眼系数被误当成针孔畸变。");
+            }
+            finally { File.Delete(cameraPath); }
         }
         finally
         {

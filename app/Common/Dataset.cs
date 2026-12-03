@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -30,8 +31,8 @@ internal record Board(int Columns, int Rows, double SpacingMm, bool Circles, boo
             : new[] { x*SpacingMm, y*SpacingMm, 0 };
     }).ToArray();
 }
-internal record Camera(int Width, int Height, double[] K, double[] D);
-internal record PoseInput(string File, string Record, string Convention);
+internal record Camera(int Width, int Height, double[] K, double[] D, string? DistortionModel = null);
+internal record PoseInput(string File, string Record, string Convention, string Sync = "时间未核验");
 internal record Frame(string Id, string Image, double[]? BaseFromEnd, string? Marks = null,
     PoseInput? Input = null, bool CameraHoldout = false)
 {
@@ -39,13 +40,13 @@ internal record Frame(string Id, string Image, double[]? BaseFromEnd, string? Ma
 }
 internal record Dataset(string Name, string Source, Board Board, Camera? Camera,
     List<Frame> Frames, List<string> Issues, double[]? Reference = null, List<Frame>? Independent = null,
-    string? CameraFile = null, bool ImagesOnly = false, RobotFrames? ToolFrames = null)
+    string? CameraFile = null, bool ImagesOnly = false, RobotFrames? ToolFrames = null, CaptureProfile? Capture = null)
 {
     public string EndName => ToolFrames?.EndName ?? "末端";
 }
 internal record ImportOptions(Board Board, PoseFormat Format, bool Metres, bool Degrees, bool Invert,
     string Order, bool IntrinsicEuler, string? CameraPath, bool ImagesOnly = false, RobotFrames? ToolFrames = null,
-    string? ValidationFolder = null);
+    string? ValidationFolder = null, CaptureProfile? Capture = null);
 
 internal enum RecordedEnd { Unspecified, Flange, Tcp }
 
@@ -57,7 +58,8 @@ internal record RobotFrames(RecordedEnd Recorded, double[]? FlangeFromTool)
     public string EndKey => EndName switch { "法兰" => "flange", "TCP" => "tool", _ => "end_effector" };
     public double[] Normalize(double[] baseFromRecorded) => Recorded == RecordedEnd.Tcp && FlangeFromTool != null
         ? Geometry.Multiply(baseFromRecorded,Geometry.Inverse(FlangeFromTool)) : baseFromRecorded;
-    public double[]? ToolFromMounted(double[] endFromMounted) => FlangeFromTool == null ? null :
+    public double[]? ToolFromMounted(double[] endFromMounted) => FlangeFromTool == null
+        ? Recorded == RecordedEnd.Tcp ? endFromMounted : null :
         Geometry.Multiply(Geometry.Inverse(FlangeFromTool),endFromMounted);
 }
 
@@ -102,6 +104,9 @@ internal static partial class Datasets
         var lines = File.ReadAllLines(csvPath);
         if (lines.Length < 2 || !lines[0].StartsWith("id,", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("位姿 CSV 须以 id, 开头。请参考导入模板。");
+        options.Capture?.Validate();
+        int poseColumns = options.Format == PoseFormat.Matrix ? 17 : 7;
+        var syncColumns = CapturePairing.Columns(lines[0], poseColumns);
         for (int i = 1; i < lines.Length; i++)
         {
             if (string.IsNullOrWhiteSpace(lines[i])) continue;
@@ -116,7 +121,10 @@ internal static partial class Datasets
             }
             try
             {
-                var values = fields.Skip(1).Select(Parse).ToArray();
+                if (fields.Length != poseColumns + syncColumns.Length)
+                    throw new InvalidDataException("该行位姿或同步字段数量与表头不一致。");
+                var sync = CapturePairing.Check(syncColumns, fields, options.Capture?.MaxSkewMs ?? 20);
+                var values = fields.Skip(1).Take(poseColumns-1).Select(Parse).ToArray();
                 var matrix = options.Format == PoseFormat.Matrix
                     ? ReadMatrix(values, options.Metres, options.Invert)
                     : ReadSix(values, options);
@@ -134,7 +142,7 @@ internal static partial class Datasets
                     _ => "行优先 4×4 矩阵"
                 };
                 poses.Add(id, (options.ToolFrames?.Normalize(matrix) ?? matrix,
-                    new(csvPath, lines[i], $"第 {i+1} 行 · {representation} · 平移{length} · {direction}")));
+                    new(csvPath, lines[i], $"第 {i+1} 行 · {representation} · 平移{length} · {direction}", sync)));
             }
             catch (Exception e) when (e is InvalidDataException or FormatException or OverflowException)
             {
@@ -145,11 +153,12 @@ internal static partial class Datasets
         return new(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)), "用户导入",
             options.Board, options.CameraPath is null ? null : ReadCamera(options.CameraPath),
             Pair(images, p => Path.GetFileNameWithoutExtension(p), poses, issues), issues, CameraFile: options.CameraPath,
-            ToolFrames: options.ToolFrames);
+            ToolFrames: options.ToolFrames, Capture: options.Capture);
     }
 
     private static Dataset ImportImages(string folder, ImportOptions options)
     {
+        options.Capture?.Validate();
         static List<Frame> ReadGroup(string path, bool heldOut)
         {
             var group = Directory.EnumerateFiles(path).Where(IsImage).Order(StringComparer.OrdinalIgnoreCase)
@@ -162,7 +171,8 @@ internal static partial class Datasets
         if (frames.DistinctBy(f => f.Id,StringComparer.OrdinalIgnoreCase).Count() != frames.Count)
             throw new InvalidDataException("标定图与留出图须使用不同照片，每张图像的文件主名须唯一。");
         return new(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)),"用户导入",options.Board,
-            options.CameraPath is {} path ? ReadCamera(path) : null,frames,[],CameraFile:options.CameraPath,ImagesOnly:true);
+            options.CameraPath is {} path ? ReadCamera(path) : null,frames,[],CameraFile:options.CameraPath,
+            ImagesOnly:true,Capture:options.Capture);
     }
 
     private static List<Frame> Pair(IEnumerable<string> images, Func<string, string> imageId,
@@ -187,33 +197,48 @@ internal static partial class Datasets
         var body = File.ReadAllText(path);
         if (Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase))
         {
-            var camera = System.Text.Json.JsonSerializer.Deserialize<Camera>(body,
-                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+            var camera = JsonSerializer.Deserialize<Camera>(body, WorkcellFiles.Json)
                 ?? throw new InvalidDataException("相机参数 JSON 为空。");
+            using var json = JsonDocument.Parse(body);
+            foreach (var property in json.RootElement.EnumerateObject())
+                if (property.Name.Equals("distortion_model", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("model", StringComparison.OrdinalIgnoreCase))
+                    ValidateDistortionModel(property.Value.GetString(), camera.D?.Length ?? -1);
             return ValidateCamera(camera);
         }
+        string model = Regex.Match(body, @"(?mi)^\s*distortion_model:[ \t]*([^\r\n#]+)").Groups[1].Value.Trim().Trim('"','\'');
         if (body.Contains("camera_matrix:"))
         {
             double[] Block(string name) => Numbers(Regex.Match(body, name + @":\s*\r?\n\s*rows:.*?data:\s*\[([^\]]+)\]",
                 RegexOptions.Singleline).Groups[1].Value).ToArray();
             return ValidateCamera(new((int)Scalar(body, "image_width"), (int)Scalar(body, "image_height"),
-                Block("camera_matrix"), Block("distortion_coefficients")));
+                Block("camera_matrix"), Block("distortion_coefficients"), model));
         }
         return ValidateCamera(new((int)Scalar(body, "img_width"), (int)Scalar(body, "img_height"),
             [Scalar(body,"fx"),0,Scalar(body,"cx"),0,Scalar(body,"fy"),Scalar(body,"cy"),0,0,1],
             new[] {"dist_k0","dist_k1","dist_px","dist_py","dist_k2","dist_k3","dist_k4","dist_k5"}
-                .Select(key => Scalar(body,key)).ToArray()));
+                .Select(key => Scalar(body,key)).ToArray(), model));
     }
 
     // 文件和标定求解都应输出同一针孔模型，进入原生投影前统一补齐八个畸变系数。
     internal static Camera ValidateCamera(Camera c)
     {
+        ValidateDistortionModel(c.DistortionModel, c.D?.Length ?? -1);
         if (c.Width < 1 || c.Height < 1 || c.K is not { Length: 9 } ||
             c.D is null || c.D.Length is not (0 or 4 or 5 or 8) ||
             c.K.Concat(c.D).Any(v => !double.IsFinite(v)) || c.K[0] <= 0 || c.K[4] <= 0 ||
             c.K[1] != 0 || c.K[3] != 0 || c.K[6] != 0 || c.K[7] != 0 || c.K[8] != 1)
             throw new InvalidDataException("相机内参须为 OpenCV 针孔模型，且包含图像尺寸。");
-        return c with { D = c.D.Concat(new double[8-c.D.Length]).ToArray() };
+        return c with { D = c.D.Concat(new double[8-c.D.Length]).ToArray(), DistortionModel = "opencv_pinhole" };
+    }
+
+    private static void ValidateDistortionModel(string? model, int terms)
+    {
+        var name = model?.Trim().ToLowerInvariant();
+        if (name is null or "" or "opencv_pinhole" or "pinhole" ||
+            (name == "plumb_bob" && terms is 4 or 5) ||
+            (name == "rational_polynomial" && terms == 8)) return;
+        throw new InvalidDataException($"畸变模型或系数数量不兼容（{model}，{terms} 项）。请提供对应图像的 OpenCV 针孔 K、D。");
     }
 
     private static double Scalar(string body, string key)
@@ -232,6 +257,7 @@ internal static partial class Datasets
     {
         Geometry.CheckPose(values);
         if (metres) for (int i = 3; i < 12; i += 4) values[i] *= 1000;
+        Geometry.CheckPose(values);
         return invert ? Geometry.Inverse(values) : values;
     }
 
@@ -256,6 +282,7 @@ internal static partial class Datasets
             }
         }
         for (int i = 0; i < 3; i++) r[4*i+3] = v[i] * (options.Metres ? 1000 : 1);
+        Geometry.CheckPose(r);
         return options.Invert ? Geometry.Inverse(r) : r;
     }
 

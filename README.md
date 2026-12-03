@@ -16,6 +16,7 @@
 - [构建、运行与调试](docs/guide.md#构建运行与调试)
 - [样例、论文及许可](docs/sources.md)
 - [导入模板](templates/)
+- [工位应用操作手册 · 外参加载、字段填写与夹爪路径预览](docs/workcell.md)
 - [用 Udacity 实拍棋盘从零标定相机，10 张训练、3 张独立验证](data/import-examples/Udacity-chessboard/README.md)
 - [区分法兰和工具 TCP，填写工具安装矩阵](docs/calibration.md#法兰与工具-tcp)
 - [眼在手上默认样例和手动导入设置](data/import-examples/KUKA-1/README.md)

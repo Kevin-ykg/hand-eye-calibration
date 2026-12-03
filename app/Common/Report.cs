@@ -32,7 +32,7 @@ internal static class Reports
         var json = new
         {
             Schema = 1, Algorithm = "OpenCV 4.12 / Park", Dataset = run.Dataset.Name,
-            run.Dataset.Source, Mode = run.Setup.ToString(), LengthUnit = "mm", AngleUnit = "deg",
+            run.Dataset.Source, run.Dataset.Capture, Mode = run.Setup.ToString(), LengthUnit = "mm", AngleUnit = "deg",
             Storage = "row-major, column vectors",
             Transform = onHand ? $"T_{endKey}_camera" : "T_base_camera",
             Matrix = run.Extrinsic,
@@ -63,12 +63,14 @@ internal static class Reports
 
         var csv = new StringBuilder("id,image,group,status,translation_mm,rotation_deg,pixel_rms");
         for (int i = 0; i < 16; i++) csv.Append($",robot_{i/4}{i%4}");
+        csv.Append(",capture_sync");
         csv.AppendLine();
         foreach (var entry in run.Frames)
         {
             csv.AppendLine(string.Join(",", Csv(entry.Frame.Id), Csv(Path.GetFileName(entry.Frame.Image)), Csv(entry.Group),
                 Csv(entry.Status), Num(entry.Millimetres), Num(entry.Degrees), Num(entry.Pixels),
-                string.Join(",", entry.Frame.Robot.Select(v => v.ToString("G17", CultureInfo.InvariantCulture)))));
+                string.Join(",", entry.Frame.Robot.Select(v => v.ToString("G17", CultureInfo.InvariantCulture))),
+                Csv(entry.Frame.Input?.Sync ?? "时间未核验")));
         }
         File.WriteAllText(Path.Combine(folder, "frames.csv"), csv.ToString(), new UTF8Encoding(true));
         File.WriteAllText(Path.Combine(folder, "report.html"), Html(run, px, mm, deg));
@@ -87,12 +89,13 @@ internal static class Reports
         var rows = run.Frames.Select(f => $"<tr><td>{H(f.Frame.Id)}</td><td>{f.Group}</td><td>{H(f.Status)}</td><td>{Num(f.Millimetres)}</td><td>{Num(f.Degrees)}</td><td>{Num(f.Pixels)}</td></tr>");
         var issues = string.Join("", run.Dataset.Issues.Select(i => $"<li>{H(i)}</li>"));
         string toolInfo = "";
-        if (run.Dataset.ToolFrames?.FlangeFromTool is {} offset)
+        if (run.Dataset.ToolFrames is {} toolFrames &&
+            toolFrames.ToolFromMounted(run.Setup == Setup.EyeInHand ? run.Extrinsic : run.BoardMount) is {} mounted)
         {
             bool onHand = run.Setup == Setup.EyeInHand;
-            var mounted = run.Dataset.ToolFrames.ToolFromMounted(onHand ? run.Extrinsic : run.BoardMount)!;
-            toolInfo = $"<h2>工具安装关系</h2><p>TCP → 法兰（控制器偏置，mm）</p><pre>{Geometry.Show(offset)}</pre>" +
-                $"<p>{(onHand ? "相机" : "标定板")} → TCP（由偏置与标定结果换算，mm）</p><pre>{Geometry.Show(mounted)}</pre>";
+            var offset = toolFrames.FlangeFromTool is {} matrix
+                ? $"<p>TCP → 法兰（控制器偏置，mm）</p><pre>{Geometry.Show(matrix)}</pre>" : "";
+            toolInfo = $"<h2>工具安装关系</h2>{offset}<p>{(onHand ? "相机" : "标定板")} → TCP（mm）</p><pre>{Geometry.Show(mounted)}</pre>";
         }
         string source = run.Dataset.Source.StartsWith("https://", StringComparison.Ordinal)
             ? $"<a href='{H(run.Dataset.Source)}'>{H(run.Dataset.Name)}</a>"

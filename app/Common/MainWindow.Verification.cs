@@ -67,6 +67,10 @@ public partial class MainWindow
         SelfCheck.Require(frame.RotationVector?.Length == 3 && frame.Reprojected?.Length == frame.Detected?.Length &&
             frame.Reprojected != null, "缺少同一帧的 PnP 中间量。");
         VerifyProjection(frame, useRobotChain: false);
+        var alternatives = Descendants<Button>(Inspector).Single(b => Equals(b.Content,"查看本帧两个候选"));
+        alternatives.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        SelfCheck.Require(Descendants<CopyText>(Inspector).Any(t => t.Text.Contains("候选 2 ·")),
+            "实拍平面位姿双解诊断未显示两项残差。");
         var first = new Point(frame.Detected![0],frame.Detected[1]);
         UpdateLayout();
         Photo.Fit();

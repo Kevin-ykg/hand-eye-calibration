@@ -46,6 +46,16 @@ internal static class Native
         double[] d, [Out] double[] output, [Out] double[] rotationVector);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int he_pnp_alternatives(double[] xyz, double[] xy, int count, double[] k,
+        double[] d, [Out] double[] output, [Out] double[] rms);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int he_unproject(double[] uv, double[] k, double[] d, [Out] double[] xy);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int he_rotation_excitation(double[] robot, int count, int fixedCamera, [Out] double[] degrees);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     public static extern int he_undistort(byte[] pixels, int width, int height, double[] k,
         double[] d, [Out] byte[] output);
 

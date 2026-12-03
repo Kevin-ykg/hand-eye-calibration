@@ -1,0 +1,2 @@
+id,x,y,z,rx,ry,rz,image_trigger,pose_trigger,exposure_ms,pose_ms
+0001,320,10,175,0,0,12,trigger-1,trigger-1,1000.0,1001.4
