@@ -25,7 +25,7 @@ internal sealed partial class WorkcellWindow
         LoadCalibration(reportPath);
         Require(cell?.Calibration.Version == roundTrip.Version && tabs.SelectedIndex == 1,"导出外参未通过工位加载入口。");
         ShowConfiguration();
-        Require(tabs.Items.Count == 3 && tabs.SelectedIndex == 0 && route.Items.Count == 3,"工位入口未按当前流程精简。");
+        Require(tabs.Items.Count == 5 && tabs.SelectedIndex == 0 && route.Items.Count == 3,"工位入口未按当前流程精简。");
         VerifyExportedCalibration(examples,imageFile,output,roundTrip);
         Load(WorkcellFiles.Read<Workcell>(Path.Combine(examples,"workcell.json")));
         var settings = cell!;
@@ -84,6 +84,21 @@ internal sealed partial class WorkcellWindow
         ExpectError(() => GraspGeometry.Calculate(cell!,pixels,exposure),"待复核");
         ApplyEditor(confirm:true);
         var trials = FieldAcceptance.Read(Path.Combine(examples,"measurements.csv"));
+        tabs.SelectedIndex=4;
+        ReadTrials(Path.Combine(examples,"measurements.csv"));
+        EvaluateField();
+        Require(fieldReport?.Status=="待现场验收","点检页面缺少演示状态。");
+        CaptureWindow(Path.Combine(output,"acceptance-ui.png"));
+        tabs.SelectedIndex=3;
+        SetPixelInput(pixels);
+        EvaluatePlane();
+        Require(candidate?.BaseFromGraspTcp!=null && Geometry.Difference(candidate.BaseFromGraspTcp,planar).Mm<1e-5,"工作平面换算失败。");
+        CaptureWindow(Path.Combine(output,"plane-ui.png"));
+        SaveStation(saved);
+        baseId.Text+="-changed";
+        Require(this.trials.Length==0 && fieldReport==null && !exportField.IsEnabled,"变更基座后仍保留旧工位点检。");
+        OpenStation(saved);
+        Require(cell!.Calibration.Version==version,"工位页面回读错误。");
         var report = FieldAcceptance.Calculate(cell!,trials);
         Require(report is { Status: "待现场验收", PickAttempts: 12, SuccessfulPicks: 11 } &&
             report.Repeatability.Length == 6 && report.Arrival is { Count: 12 } &&

@@ -134,6 +134,7 @@ internal sealed partial class WorkcellWindow
         preDistance.Text = N(settings.ApproachMm);
         exitDistance.Text = N(settings.RetreatMm);
         calibrationCheck = true;
+        ((System.Windows.Controls.TabItem)tabs.Items[4]).Visibility=System.Windows.Visibility.Collapsed;
         if (mode == Setup.EyeInHand)
         {
             var flange = WorkcellMotion.Chain(WorkcellMotion.Start)[6];

@@ -6,7 +6,7 @@ using Microsoft.Win32;
 
 namespace HandEyes;
 
-internal sealed class ImportWindow : Window
+internal sealed partial class ImportWindow : Window
 {
     private readonly TextBox folder = new();
     private readonly TextBox validationFolder = new();
@@ -42,17 +42,24 @@ internal sealed class ImportWindow : Window
     public ImportWindow()
     {
         Title = "导入实拍图像与机器人位姿";
-        Width = 650;
+        Width = Math.Min(750,SystemParameters.WorkArea.Width);
+        Background=System.Windows.Media.Brushes.White;
+        FontFamily=new System.Windows.Media.FontFamily("Microsoft YaHei UI");
         FontSize = 15;
-        Height = 760;
+        Height = Math.Min(840,SystemParameters.WorkArea.Height);
         MinHeight = 490;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        var root=new DockPanel();
         var pane = new StackPanel { Margin = new Thickness(20), };
         pane.Children.Add(new CopyText
         {
             Text = "手眼模式按照片文件名与 CSV 的 id 配对。仅相机模式直接读取图像目录。内参留空时由标定组估计。",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,12)
         });
+        void Band(string title)=>pane.Children.Add(new TextBlock{Text=title,FontWeight=FontWeights.SemiBold,
+            Padding=new Thickness(10,6,10,6),Margin=new Thickness(0,5,0,9),
+            Background=new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(226,240,244)),
+            Foreground=System.Windows.Media.Brushes.DarkSlateGray});
         void Add(string name, FrameworkElement element, Action? browse = null, CopyText? fieldLabel = null)
         {
             var line = new DockPanel { Margin = new Thickness(0,0,0,7) };
@@ -73,6 +80,7 @@ internal sealed class ImportWindow : Window
             line.Children.Add(element);
             pane.Children.Add(line);
         }
+        Band("01    数据来源");
         Add("导入用途",importMode);
         void BrowseImages(TextBox target,string title)
         {
@@ -83,6 +91,8 @@ internal sealed class ImportWindow : Window
         Add("留出图目录（可选）",validationFolder,() => BrowseImages(validationFolder,"选择独立验证图像目录"));
         Add("位姿 CSV", poseFile, () => Browse(poseFile, "位姿 CSV|*.csv"));
         Add("内参（可选）", cameraPath, () => Browse(cameraPath, "相机参数|*.json;*.yaml;*.yml"));
+        Band("02    位姿与单位");
+        var poseBand=pane.Children[pane.Children.Count-1];
         Add("位姿格式",format); Add("平移单位",units); Add("姿态方向",direction);
         Add("角度单位",angle); Add("欧拉角顺序",order); Add("欧拉角轴定义",euler);
         Add("CSV 的末端坐标系",recordedEnd);
@@ -109,6 +119,7 @@ internal sealed class ImportWindow : Window
         void UpdatePoseFields()
         {
             bool robot = importMode.SelectedIndex == 0;
+            poseBand.Visibility=robot ? Visibility.Visible : Visibility.Collapsed;
             ((FrameworkElement)validationFolder.Parent).Visibility = robot ? Visibility.Collapsed : Visibility.Visible;
             foreach (var control in new FrameworkElement[] {poseFile,format,units,direction,angle,order,euler,recordedEnd})
                 ((FrameworkElement)control.Parent).Visibility = robot ? Visibility.Visible : Visibility.Collapsed;
@@ -118,6 +129,7 @@ internal sealed class ImportWindow : Window
         importMode.SelectionChanged += (_,_) => { UpdatePoseFields(); ExplainBoard(); };
         recordedEnd.SelectionChanged += (_,_) => UpdatePoseFields();
         UpdatePoseFields();
+        Band("标定板与采集条件");
         Add("板规格预设",preset); Add("板类型",pattern);
         Add("每排点数（列）",columns); Add("点的排数（行）",rows); Add("方格边长（mm）",spacing,fieldLabel:spacingLabel);
         pane.Children.Add(boardHint);
@@ -175,16 +187,25 @@ internal sealed class ImportWindow : Window
         };
         ExplainBoard();
         UpdateFormat();
-        pane.Children.Add(error);
+        var footer=new StackPanel{Margin=new Thickness(20,4,20,12)};
+        error.MaxHeight=110;
+        error.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+        footer.Children.Add(error);
+        DockPanel.SetDock(footer,Dock.Bottom);
+        root.Children.Add(footer);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0,8,0,0) };
         var cancel = new Button { Content = "取消", IsCancel = true, MinWidth = 78, Margin = new Thickness(0,0,8,0) };
         var load = new Button { Content = "加载", IsDefault = true, MinWidth = 78 };
-        load.Click += (_, _) => Accept();
+        var preview=new Button{ Content="预检配对",Margin=new Thickness(0,0,8,0)};
+        preview.Click+=async (_,_)=>await Accept(true);
+        load.Click += async (_, _) => await Accept(false);
+        buttons.Children.Add(preview);
         buttons.Children.Add(cancel);
         buttons.Children.Add(load);
-        pane.Children.Add(buttons);
-        Content = new ScrollViewer { Content = pane, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        footer.Children.Add(buttons);
+        root.Children.Add(new ScrollViewer { Content = pane, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Content=root;
     }
 
     private static ComboBox Choices(params string[] texts) => new() { ItemsSource = texts, SelectedIndex = 0 };
@@ -220,8 +241,10 @@ internal sealed class ImportWindow : Window
                 ? "格长未知时可留空，按一格为单位估计 K、D。" : "手眼模式要求内角点行列一奇一偶，以统一板原点。"));
     }
 
-    private void Accept()
+    private async Task Accept(bool preview)
     {
+        error.Foreground=System.Windows.Media.Brushes.Firebrick;
+        error.Text="";
         var camera = cameraPath.Text.Trim();
         bool imagesOnly = importMode.SelectedIndex == 1;
         string validation = imagesOnly ? validationFolder.Text.Trim() : "";
@@ -271,7 +294,34 @@ internal sealed class ImportWindow : Window
             units.SelectedIndex==1, angle.SelectedIndex==0, direction.SelectedIndex==1,
             (string)order.SelectedItem, euler.SelectedIndex==1, camera.Length==0 ? null : camera,imagesOnly,frames,
             validation.Length == 0 ? null : validation, capture);
-        DialogResult = true;
+        if(!preview){ DialogResult = true; return; }
+        try
+        {
+            var (folderPath,posePath,options)=(Folder,PoseFile,Options);
+            IsEnabled=false;
+            var summary=await Task.Run(()=>
+            {
+                var input=Datasets.Import(folderPath,posePath,options);
+                var rows=new List<string>();
+                if(!input.ImagesOnly)
+                {
+                    try
+                    {
+                        var groups=Calibration.Split(input.Frames);
+                        rows.Add($"标定 {groups.Count(o=>!o.HeldOut)} 帧，验证 {groups.Count(o=>o.HeldOut)} 帧。");
+                    }
+                    catch(InvalidDataException e){input.Issues.Add(e.Message);}
+                }
+                rows.Insert(0,$"读取 {input.Frames.Count} 帧 · 配对问题 {input.Issues.Count} 项 · 尚未检测板点");
+                rows.AddRange(input.Issues.Take(30));
+                rows.AddRange(input.Frames.Take(5).Select(f=>$"{f.Id}   {System.IO.Path.GetFileName(f.Image)}   {f.Input?.Sync}"));
+                return (string.Join(Environment.NewLine,rows),input.Issues.Count==0);
+            });
+            error.Foreground=summary.Item2?System.Windows.Media.Brushes.Teal:System.Windows.Media.Brushes.Firebrick;
+            error.Text=summary.Item1;
+        }
+        catch(Exception ex){error.Text=ex.Message;}
+        finally{IsEnabled=true;}
     }
 }
 

@@ -1,11 +1,13 @@
 <Project>
   <PropertyGroup>
+    <Version>3.0.0</Version>
     <ApplicationIcon>$(MSBuildThisFileDirectory)HandEyes.ico</ApplicationIcon>
     <NativeOutput>$(MSBuildThisFileDirectory)..\..\build\native\$(Configuration)</NativeOutput>
     <OpenCVBin>$(MSBuildThisFileDirectory)..\..\third_party\opencv\build\x64\vc16\bin</OpenCVBin>
     <OpenCVSuffix Condition="'$(Configuration)'=='Debug'">d</OpenCVSuffix>
   </PropertyGroup>
   <ItemGroup>
+    <Page Include="$(MSBuildThisFileDirectory)Theme.xaml" Link="Theme.xaml" />
     <Resource Include="$(ApplicationIcon)" Link="HandEyes.ico" />
   </ItemGroup>
   <ItemGroup Condition="'$(MSBuildRuntimeType)'=='Full'">

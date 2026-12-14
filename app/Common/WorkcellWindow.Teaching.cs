@@ -39,6 +39,11 @@ internal sealed partial class WorkcellWindow
     private void LoadCalibration(string path)
     {
         var artifact = WorkcellFiles.Read<CalibrationArtifact>(path).Validate(mode);
+        UseCalibration(artifact);
+    }
+
+    private void UseCalibration(CalibrationArtifact artifact)
+    {
         Load(Workcell.Create(artifact));
         route.SelectedIndex = 0;
         tabs.SelectedIndex = 1;
@@ -50,7 +55,7 @@ internal sealed partial class WorkcellWindow
             "T_tool_camera" => "相机 → 标定 TCP",
             _ => "相机 → 标定末端（需在工位配置指定法兰或 TCP）"
         };
-        notice.Text = $"已加载 {direction}。有测点时继续步骤 2，只有外参时可用当前标定试跑。";
+        notice.Text = (artifact.Demo?"样例 · ":"")+$"已加载 {direction}。有测点时继续步骤 2，只有外参时可用当前标定试跑。";
     }
 
     private void WireGraspInputs()
@@ -266,6 +271,7 @@ internal sealed partial class WorkcellWindow
         }
         calculatedSettings = settings;
         ShowCandidate();
+        positions.BringIntoView();
         ShowCalculation(settings,id);
         Act(PrepareMotion,playbackStatus);
     }

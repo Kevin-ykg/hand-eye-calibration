@@ -76,6 +76,14 @@ internal static class Native
         [Out] double[] output);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int he_compare_solver(double[] robot,double[] target,int count,int fixedCamera,int method,[Out] double[] output);
+
+    // 仅本次调用修改两个候选矩阵及阻尼，单位为毫米，角点按帧和板点顺序排列。
+    [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
+    public static extern int he_refine_step(double[] factors,double[] xyz,double[] xy,int frames,int points,
+        double[] k,double[] d,[In,Out] double[] poses,ref double damping);
+
+    [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
     public static extern int he_plane(double[] worldToCamera, double[] xy, int frames, int count,
         double[] k, out double planeRms, out double imageRms);
 }

@@ -685,3 +685,94 @@ API he_plane(const double* world_to_camera, const double* xy, int frames, int co
     catch (...) { return -1; }
 }
 
+
+// 仅作对照。数值编码与 OpenCV 枚举解耦，正式入口仍使用 Park。
+API he_compare_solver(const double* robot, const double* target, int count, int fixed_camera,
+                      int method, double* output)
+{
+    switch (method)
+    {
+    case 1: return fit_hand_eye(robot,target,count,fixed_camera,output,CALIB_HAND_EYE_TSAI);
+    case 2: return fit_hand_eye(robot,target,count,fixed_camera,output,CALIB_HAND_EYE_ANDREFF);
+    case 3: return fit_hand_eye(robot,target,count,fixed_camera,output,CALIB_HAND_EYE_DANIILIDIS);
+    default: return 0;
+    }
+}
+
+// 对 X 和 Y 分别添加局部刚体增量。一个参数单位对应 1 mm 或 1 mrad。
+static Pose perturb(const Pose& pose, const double* delta)
+{
+    Matx33d r;
+    Rodrigues(Vec3d(delta+3)*.001,r);
+    return pose*pack(r,Vec3d(delta));
+}
+
+// 单轮阻尼最小二乘，调用方在迭代之间检查取消。只接收有效训练帧。
+// q 为 Q_i 的数组，xy 按帧连续存放，每帧 points 对 u,v。xy_pose 为两个连续的行优先 4x4。
+API he_refine_step(const double* q, const double* xyz, const double* xy, int frames, int points,
+                   const double* k, const double* d, double* xy_pose, double* damping)
+{
+    try
+    {
+        if (frames<5 || points<4 || points>1600) return -1;
+        const Pose x(xy_pose), y(xy_pose+16);
+        // 单点二维残差使用 Huber 损失，2 px 转折仅为试验设置。
+        constexpr double cutoff=2, step=.001;
+        auto evaluate=[&](const Pose& a,const Pose& b,int i,Mat& values)
+        {
+            Pose view=(Pose(q+16*i)*a).inv(DECOMP_SVD)*b;
+            if (he_project(xyz,points,view.val,k,d,values.ptr<double>())!=1) return false;
+            for (int j=0;j<points*2;++j)
+                values.at<double>(j)-=xy[static_cast<size_t>(i)*points*2+j];
+            return checkRange(values);
+        };
+        auto cost=[](double r){return r<=2 ? .5*r*r : 2*(r-1);};
+        Mat normal=Mat::zeros(12,12,CV_64F), gradient=Mat::zeros(12,1,CV_64F);
+        Mat residual(2*points,1,CV_64F), trial(2*points,1,CV_64F), jac(2*points,12,CV_64F);
+        double before=0,after=0;
+        for(int i=0;i<frames;++i)
+        {
+            if (!evaluate(x,y,i,residual)) return -1;
+            for(int col=0;col<12;++col)
+            {
+                double delta[12]={};
+                delta[col]=step;
+                if(!evaluate(perturb(x,delta),perturb(y,delta+6),i,trial)) return -1;
+                subtract(trial,residual,jac.col(col));
+                jac.col(col)/=step;
+            }
+            for(int j=0;j<points*2;j+=2)
+            {
+                const double r=std::hypot(residual.at<double>(j),residual.at<double>(j+1));
+                before+=cost(r);
+                if(r>cutoff)
+                {
+                    double weight=std::sqrt(cutoff/r);
+                    jac.rowRange(j,j+2)*=weight;
+                    residual.rowRange(j,j+2)*=weight;
+                }
+            }
+            normal+=jac.t()*jac;
+            gradient+=jac.t()*residual;
+        }
+        for(int i=0;i<12;++i) normal.at<double>(i,i)+=*damping*(1+normal.at<double>(i,i));
+        Mat delta;
+        if(!solve(normal,-gradient,delta,DECOMP_SVD) || !checkRange(delta)) return -1;
+        const Pose next_x=perturb(x,delta.ptr<double>()), next_y=perturb(y,delta.ptr<double>()+6);
+        for(int i=0;i<frames;++i)
+        {
+            if(!evaluate(next_x,next_y,i,trial)) {after=before;break;}
+            for(int j=0;j<points*2;j+=2) after+=cost(std::hypot(trial.at<double>(j),trial.at<double>(j+1)));
+        }
+        if(after<before)
+        {
+            std::copy_n(next_x.val,16,xy_pose);
+            std::copy_n(next_y.val,16,xy_pose+16);
+            *damping=std::max(1e-10,*damping*.3);
+            return before-after<1e-8*(1+before)?0:1;
+        }
+        *damping*=10;
+        return *damping>1e6?0:1;
+    }
+    catch (...) { return -1; }
+}

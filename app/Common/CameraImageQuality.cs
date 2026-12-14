@@ -10,7 +10,7 @@ internal record CameraImageQuality(IReadOnlyList<QualityItem> Items)
     // 只评估标定组。缺失的板点或未能测量的清晰度不能当作合格样本。
     public static CameraImageQuality Check(IEnumerable<Observation> observations, int width, int height)
     {
-        var frames = observations.Where(f => !f.HeldOut).ToArray();
+        var frames = observations.Where(f => !f.HeldOut && !f.Excluded).ToArray();
         var measured = frames.Where(f => f.Quality != null).ToArray();
         var items = new List<QualityItem>();
         var unread = frames.Where(f => f.Detected == null).ToArray();

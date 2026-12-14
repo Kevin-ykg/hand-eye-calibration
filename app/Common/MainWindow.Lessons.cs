@@ -35,6 +35,7 @@ public partial class MainWindow
     private readonly double[] angles = [0, -65, 105, -45, 60, 0];
     private readonly double[] toolOffset = [0, 0, 100];
 
+    private (Lesson,Run?,Detections?,IntrinsicsReview?,int,Dataset?)? methodState;
     private void RefreshLesson()
     {
         if (Inspector == null || Photo == null) return;
@@ -43,8 +44,10 @@ public partial class MainWindow
         LessonIntro.Text = intro;
         var obs = Selected;
         PreviewInfo.Text = obs == null ? "实拍图像" : $"帧 {obs.Frame.Id} · {obs.Status}";
-        if (obs != null && photoBitmap == null) PreviewInfo.Text += " · 图像无法读取";
+        if (obs != null && photoBitmap == null) PreviewInfo.Text += decoding ? " · 正在读取" : " · 图像无法读取";
         PreviewInfo.ToolTip = obs?.Frame.Image;
+        UpdateFrameDetails();
+        LessonIntro.Visibility=Teaching.IsChecked==true ? Visibility.Visible : Visibility.Collapsed;
         RunButton.IsEnabled = data?.Frames.Count > 0;
         bool onlyCamera = data?.ImagesOnly == true;
         RunButton.Content = onlyCamera ? (FormalCamera == null ? "估计相机内参" : "查看去畸变") : "一键标定";
@@ -63,6 +66,8 @@ public partial class MainWindow
             Lesson.HandEye => handEye == null ? "求解手眼变换" : "进入留出验证",
             _ => result == null ? "计算预测" : reveal ? "隐藏实测" : "显示实测"
         };
+        cameraPanelReady=false;
+        frameRms=null;
         Inspector.Children.Clear();
         sectionBody = null;
         pointDetails = null;
@@ -70,14 +75,18 @@ public partial class MainWindow
         fkDetails = null;
         switch (Current)
         {
-            case Lesson.Intrinsics: BuildIntrinsics(); break;
+            case Lesson.Intrinsics: BuildIntrinsics(); cameraPanelReady=true;UpdateFrameDetails();break;
             case Lesson.Pnp: BuildPnp(obs); break;
             case Lesson.Robot: BuildRobot(obs); break;
             case Lesson.HandEye: BuildHandEye(obs); break;
             case Lesson.Validation: BuildVerification(obs); break;
         }
         RefreshPoint();
-        RefreshMethodGuide();
+        if(methodState!=(Current,result,detections,cameraReview,accuracyResults.Count,data))
+        {
+            RefreshMethodGuide();
+            methodState=(Current,result,detections,cameraReview,accuracyResults.Count,data);
+        }
         RefreshSceneVisibility();
     }
 
@@ -85,7 +94,7 @@ public partial class MainWindow
     {
         if (data == null)
         {
-            Body(SectionBody, "点击「加载实拍样例」查看板点和相机参数，或选择「方法与精度」先看拍摄要求和计算步骤。");
+            Body(SectionBody, "点击「实拍样例」查看板点和相机参数，或选择「方法与精度」先看拍摄要求和计算步骤。");
             return;
         }
         BuildQualityCheck();
@@ -149,8 +158,7 @@ public partial class MainWindow
             Body(SectionBody, $"{estimate.FrameRms.Count} 张标定图  ·  总体 RMS {estimate.Rms:F3} px。误差衡量拟合投影与检测像素的距离。");
             Body(SectionBody, "观察下方的角点覆盖。训练误差只由这些采样点计算，画面边缘的去畸变效果需要另行观察。");
             if (supplied) Body(SectionBody, data.ImagesOnly ? "导出相机参数时使用已加载的 K、D。" : "后续 PnP 与手眼计算继续使用上面的已加载参数。");
-            if (Selected is {} current && estimate.FrameRms.TryGetValue(current.Frame.Id, out var error))
-                Body(SectionBody, $"当前帧 {current.Frame.Id}  ·  {error:F3} px", Tea);
+            frameRms=Body(SectionBody,"",Tea);
             var report = new TextBox
             {
                 Text = string.Join(Environment.NewLine, estimate.FrameRms.Select(f => $"{f.Key}   {f.Value,8:F4} px")),
@@ -453,7 +461,7 @@ public partial class MainWindow
     private void BuildMotionPair(Observation? obs)
     {
         Section("两帧怎样得到 AX = XB");
-        var possible = detections?.Frames.Where(f => !f.HeldOut && f.CameraFromBoard != null && f != obs).ToArray() ?? [];
+        var possible = detections?.Frames.Where(f => !f.HeldOut && !f.Excluded && f.CameraFromBoard != null && f != obs).ToArray() ?? [];
         if (obs?.CameraFromBoard == null || obs.HeldOut || possible.Length == 0)
         {
             Body(SectionBody, "完成 PnP 后，在左侧选一张有效标定帧作为 i，再在这里选择 j。");
@@ -480,6 +488,7 @@ public partial class MainWindow
 
     private void BuildVerification(Observation? obs)
     {
+        if(result!=null && reveal) Overview(result);
         Section("同一个点的两种位置");
         Body(SectionBody, "先用机器人位姿把已知板点变到相机坐标系，再算它落在原图的像素位置。绿点来自这张照片。");
         if (result == null) { Body(SectionBody, "点击「计算预测」完成手眼求解并生成留出帧投影。"); return; }
@@ -487,7 +496,7 @@ public partial class MainWindow
         ButtonIn(SectionBody, "选首张有效留出帧", (_,_) => SelectFrame(holdout.FirstOrDefault()));
         if (obs != null)
         {
-            Body(SectionBody, obs.HeldOut ? $"帧 {obs.Frame.Id} 属于留出验证组。" : $"帧 {obs.Frame.Id} 属于标定组。选择留出帧可检查未参与求解的姿态。", Tea);
+            Body(SectionBody, obs.Excluded ? $"帧 {obs.Frame.Id} 已停用，不参与求解或留出统计。" : obs.HeldOut ? $"帧 {obs.Frame.Id} 属于留出验证组。" : $"帧 {obs.Frame.Id} 属于标定组。选择留出帧可检查未参与求解的姿态。", Tea);
             if (obs.Predicted != null) AddPointDetails(obs);
         }
         if (!reveal)
@@ -624,6 +633,8 @@ public partial class MainWindow
 
     private void RenderOverlays()
     {
+        Photo.Vectors=Vectors.IsChecked==true;
+        Photo.Loupe=Loupe.IsChecked==true;
         var obs = Selected;
         var camera = FormalCamera;
         Point? center = null, rightCenter = null;
@@ -634,15 +645,20 @@ public partial class MainWindow
             center = new(camera.K[2],camera.K[5]);
             rightCenter = center;
         }
-        if (compare)
+        compare &= center.HasValue;
+        if (compare && !PrepareComparison(camera!))
+        {
+            Photo.Compare(null,null);
+        }
+        else if (compare)
         {
             try
             {
-                var nominal = GetUndistorted(camera!, ref formalCacheCamera, ref formalUndistorted);
+                var nominal = formalUndistorted;
                 if (comparison >= 2 && cameraReview is {} review)
                 {
                     var trial = ShowingOriginalFit ? review.FiveTerms : review.Selected;
-                    var candidate = GetUndistorted(trial.Camera, ref trialCacheCamera, ref trialUndistorted);
+                    var candidate = trialUndistorted;
                     if (nominal != null && candidate != null)
                     {
                         Photo.Compare(nominal,candidate,"正式参数去畸变",ShowingOriginalFit ? "原五参数（折返）" : "试算参数去畸变");
@@ -676,30 +692,10 @@ public partial class MainWindow
 
     private void ResetComparisonCache()
     {
+        correctionGeneration++;
+        correctionKey = null;
         formalCacheCamera = trialCacheCamera = null;
         formalUndistorted = trialUndistorted = null;
-    }
-
-    private BitmapSource? GetUndistorted(Camera camera, ref Camera? key, ref BitmapSource? cache)
-    {
-        if (ReferenceEquals(camera,key)) return cache;
-        if (photoBitmap is not {} img || img.PixelWidth != camera.Width || img.PixelHeight != camera.Height) return null;
-        var converted = new FormatConvertedBitmap(img,PixelFormats.Bgra32,null,0);
-        int stride = checked(camera.Width*4);
-        int size = checked(stride*camera.Height);
-        var corrected = new byte[size];
-        var raw = System.Buffers.ArrayPool<byte>.Shared.Rent(size);
-        try
-        {
-            converted.CopyPixels(raw,stride,0);
-            if (Native.he_undistort(raw,camera.Width,camera.Height,camera.K,camera.D,corrected) != 1)
-                throw new InvalidDataException("该组相机参数无法生成去畸变图。");
-        }
-        finally { System.Buffers.ArrayPool<byte>.Shared.Return(raw); }
-        var bitmap = BitmapSource.Create(camera.Width,camera.Height,96,96,PixelFormats.Bgra32,null,corrected,stride);
-        bitmap.Freeze();
-        key = camera;
-        return cache = bitmap;
     }
 
     private StackPanel? sectionBody;
@@ -723,7 +719,7 @@ public partial class MainWindow
     private static CopyText Body(Panel parent, string value, Brush? color = null)
     {
         var text = new CopyText { Text = value, TextWrapping = TextWrapping.Wrap,
-            Foreground = color ?? Muted, Margin = new Thickness(0,2,0,4), FontSize = 16 };
+            Foreground = color ?? Muted, Margin = new Thickness(0,2,0,4), FontSize = 14 };
         parent.Children.Add(text);
         return text;
     }
@@ -738,7 +734,7 @@ public partial class MainWindow
 
     private static void ButtonIn(Panel panel, string title, RoutedEventHandler click, bool enabled = true)
     {
-        var button = new Button { Content = title, HorizontalAlignment = HorizontalAlignment.Left,
+        var button = new Button { Content = title.Length<14?title:new TextBlock{Text=title,TextWrapping=TextWrapping.Wrap}, HorizontalAlignment = HorizontalAlignment.Left,
             IsEnabled = enabled, Margin = new Thickness(0,3,0,5) };
         button.Click += click;
         panel.Children.Add(button);

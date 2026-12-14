@@ -16,6 +16,7 @@ public sealed class PhotoViewport : FrameworkElement
     private static readonly Brush Predicted = Brushes.Orange;
     private BitmapSource? image, leftComparison, rightComparison;
     private BitmapSource? pixelSource, pixelBgra;
+    private BitmapSource? leftSmall,rightSmall;
     private readonly byte[] pixelBytes = new byte[4];
     private double[]? measured, fit, predicted, axes;
     private Point? principal, comparisonPrincipal;
@@ -25,7 +26,16 @@ public sealed class PhotoViewport : FrameworkElement
     private Vector pan;
     private bool fitToWindow = true;
     private Point? pressed, lastDrag;
-    private bool dragging;
+    private bool dragging,boxing;
+    private Point cursorPosition;
+    internal bool Vectors {get;set;}
+    private string emptyMessage="加载样例或导入照片";
+    internal string EmptyMessage
+    {
+        set { emptyMessage=value; InvalidateVisual(); }
+    }
+    internal bool Loupe {get;set;}
+    private static readonly Pen PointOutline=new(Ink,1), ThinRing=new(Predicted,.8), Ring=new(Predicted,1.5),VectorLine=new(Brushes.Gold,1.3),BluePen=new(Reprojected,1.5);
 
     internal event Action<int>? PointPicked;
     internal event Action<Point>? ImageClicked;
@@ -34,22 +44,34 @@ public sealed class PhotoViewport : FrameworkElement
     internal double PixelScale => scale * VisualTreeHelper.GetDpi(this).DpiScaleX;
     internal int SelectedPoint => selected;
 
+    private readonly System.Windows.Threading.DispatcherTimer settle=new(){Interval=TimeSpan.FromMilliseconds(160)};
+
     public PhotoViewport()
     {
+        // 连续交互期间只进行线性插值。暂停后用高质量缩小，放大和取色始终基于完整原图。
+        settle.Tick+=(_,_)=>{
+            settle.Stop();
+            if(image!=null && PixelScale<1)RenderOptions.SetBitmapScalingMode(this,BitmapScalingMode.HighQuality);
+        };
+        Unloaded+=(_,_)=>settle.Stop();
         ClipToBounds = true;
         Focusable = true;
+        MouseLeave+=(_,_)=>InvalidateVisual();
     }
 
     internal void ShowImage(BitmapSource? source)
     {
         if (ReferenceEquals(image, source)) return;
         image = source;
+        leftSmall=rightSmall=null;
         (pixelSource,pixelBgra) = (null,null);
         Fit();
     }
 
     internal void Compare(BitmapSource? left, BitmapSource? right, string leftCaption = "", string rightCaption = "")
     {
+        if(leftComparison!=left)leftSmall=null;
+        if(rightComparison!=right)rightSmall=null;
         bool resize = (rightComparison == null) != (right == null);
         (leftComparison, rightComparison, leftLabel, rightLabel) = (left, right, leftCaption, rightCaption);
         if (resize) Fit();
@@ -145,8 +167,10 @@ public sealed class PhotoViewport : FrameworkElement
     private void Changed()
     {
         // 比例用屏幕物理像素判断。对所有 DrawImage（含并排比较）统一选择采样器。
+        settle.Stop();
         RenderOptions.SetBitmapScalingMode(this, PixelScale >= 1
-            ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
+            ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.Linear);
+        if(image!=null && PixelScale<1)settle.Start();
         InvalidateVisual();
         ViewChanged?.Invoke();
         PixelPositionChanged?.Invoke();
@@ -174,6 +198,7 @@ public sealed class PhotoViewport : FrameworkElement
             e.Handled = true;
             return;
         }
+        boxing=Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
         pressed = lastDrag = e.GetPosition(this);
         dragging = false;
         CaptureMouse();
@@ -183,7 +208,8 @@ public sealed class PhotoViewport : FrameworkElement
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        Point next = e.GetPosition(this);
+        Point next = cursorPosition=e.GetPosition(this);
+        if(Loupe || boxing)InvalidateVisual();
         if (pressed is not {} start || lastDrag is not {} last)
         {
             PixelPositionChanged?.Invoke();
@@ -195,7 +221,7 @@ public sealed class PhotoViewport : FrameworkElement
             PixelPositionChanged?.Invoke();
             return;
         }
-        PanBy(next-last);
+        if(!boxing)PanBy(next-last);
         lastDrag = next;
     }
 
@@ -211,7 +237,17 @@ public sealed class PhotoViewport : FrameworkElement
     {
         base.OnMouseLeftButtonUp(e);
         if (pressed == null) return;
-        if (!dragging)
+        if(boxing && dragging && image!=null)
+        {
+            var box=new Rect(pressed.Value,e.GetPosition(this));
+            if(box.Width>5 && box.Height>5 && (rightComparison==null || box.Left>=PaneWidth || box.Right<=PaneWidth))
+            {
+                var middle=new Point(box.Left+box.Width/2,box.Top+box.Height/2);
+                ZoomAt(middle,Math.Min(12,scale*Math.Min(PaneWidth/box.Width,RenderSize.Height/box.Height)));
+                PanBy(PaneCenter(middle.X)-middle);
+            }
+        }
+        else if (!dragging)
         {
             var cursor = e.GetPosition(this);
             Pick(cursor);
@@ -232,6 +268,8 @@ public sealed class PhotoViewport : FrameworkElement
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
         base.OnLostMouseCapture(e);
+        boxing=false;
+        InvalidateVisual();
         pressed = lastDrag = null;
         dragging = false;
     }
@@ -291,7 +329,7 @@ public sealed class PhotoViewport : FrameworkElement
         dc.PushClip(new RectangleGeometry(bounds));
         if (image == null)
         {
-            DrawText(dc, "加载样例或导入照片", new Point(18, 14));
+            DrawText(dc, emptyMessage, new Point(18, 14));
         }
         else
         {
@@ -302,6 +340,19 @@ public sealed class PhotoViewport : FrameworkElement
                 dc.DrawLine(new Pen(Brushes.White, 1), new(PaneWidth,0), new(PaneWidth,RenderSize.Height));
             }
             else DrawOverlays(dc);
+            if(boxing && pressed is {} start) dc.DrawRectangle(null,new Pen(Brushes.Aqua,1.5),new Rect(start,cursorPosition));
+            else if(Loupe && IsMouseOver && rightComparison==null)
+            {
+                var uv=ImageAt(cursorPosition);
+                var center=cursorPosition+new Vector(cursorPosition.X<RenderSize.Width/2?85:-85,0);
+                var lens=new EllipseGeometry(center,60,60);
+                dc.PushClip(lens);
+                dc.DrawRectangle(Ink,null,bounds);
+                double ratio=Math.Max(3,scale*3);
+                dc.DrawImage(image,new Rect(center-new Vector((uv.X+.5)*ratio,(uv.Y+.5)*ratio),new Size(image.PixelWidth*ratio,image.PixelHeight*ratio)));
+                Cross(dc,center,Brushes.Gold,7);
+                dc.Pop();dc.DrawGeometry(null,new Pen(Brushes.White,2),lens);
+            }
         }
         dc.Pop();
     }
@@ -311,7 +362,14 @@ public sealed class PhotoViewport : FrameworkElement
         dc.PushClip(new RectangleGeometry(new Rect(start,0,PaneWidth,RenderSize.Height)));
         var center = new Point(start + PaneWidth/2, RenderSize.Height/2);
         Point corner = ViewAt(new(-.5,-.5), center);
-        dc.DrawImage(bitmap, new Rect(corner, new Size(bitmap.PixelWidth*scale, bitmap.PixelHeight*scale)));
+        // 小视口仅向合成线程提交半尺寸纹理。像素查询、放大镜和 1:1 操作仍读取原始像素。
+        BitmapSource display=bitmap;
+        if(PixelScale<=.5 && bitmap.PixelWidth>=1200 && bitmap.PixelHeight>=800)
+        {
+            ref var small=ref (start==0 ? ref leftSmall : ref rightSmall);
+            display=small??=new TransformedBitmap(bitmap,new ScaleTransform(.5,.5));
+        }
+        dc.DrawImage(display, new Rect(corner, new Size(bitmap.PixelWidth*scale, bitmap.PixelHeight*scale)));
         if (principalPoint is {} origin) Cross(dc, ViewAt(origin, center), Brushes.Gold, 10);
         if (label.Length > 0) DrawText(dc, label, new(start+8, 8));
         dc.Pop();
@@ -320,15 +378,19 @@ public sealed class PhotoViewport : FrameworkElement
     private void DrawOverlays(DrawingContext dc)
     {
         Point At(double[] values, int index) => DisplayPosition(Pixel(values,index));
+        double radius=(measured??predicted??fit)?.Length>300?Math.Clamp(6*PixelScale,1,6):6;
+        if(Vectors && measured is {} real && (predicted??fit) is {} model)
+            for(int i=0;i<Math.Min(real.Length,model.Length)/2;i++)
+                dc.DrawLine(VectorLine,At(real,i),At(model,i));
         if (measured is {} green)
             for (int i = 0; i < green.Length/2; i++)
-                dc.DrawEllipse(Measured, new Pen(Ink, 1), At(green,i), 3, 3);
+                dc.DrawEllipse(Measured, radius<2?null:PointOutline, At(green,i), radius*.48, radius*.48);
         if (fit is {} blue)
             for (int i = 0; i < blue.Length/2; i++)
-                Cross(dc, At(blue,i), Reprojected, 5);
+                Cross(dc, At(blue,i), Reprojected, radius*.8);
         if (predicted is {} orange)
             for (int i = 0; i < orange.Length/2; i++)
-                dc.DrawEllipse(null, new Pen(Predicted, 1.7), At(orange,i), 6, 6);
+                dc.DrawEllipse(null, radius<2?ThinRing:Ring, At(orange,i), radius, radius);
         if (axes is {} basis)
         {
             Brush[] colors = [Brushes.OrangeRed, Brushes.LimeGreen, Brushes.CornflowerBlue];
@@ -350,7 +412,7 @@ public sealed class PhotoViewport : FrameworkElement
 
     private static void Cross(DrawingContext dc, Point p, Brush brush, double length)
     {
-        var pen = new Pen(brush, 1.7);
+        var pen = brush==Reprojected ? BluePen : new Pen(brush,1.7);
         dc.DrawLine(pen, p-new Vector(length,0), p+new Vector(length,0));
         dc.DrawLine(pen, p-new Vector(0,length), p+new Vector(0,length));
     }

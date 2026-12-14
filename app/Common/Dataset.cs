@@ -289,6 +289,13 @@ internal static partial class Datasets
     private static bool IsImage(string path) =>
         Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".bmp" or ".tif" or ".tiff";
 
+    public static (int Width,int Height) ImageSize(string path)
+    {
+        using var file=File.OpenRead(path);
+        var frame=BitmapFrame.Create(file, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+        return (frame.PixelWidth,frame.PixelHeight);
+    }
+
     public static BitmapSource Image(string path)
     {
         using var file = File.OpenRead(path);

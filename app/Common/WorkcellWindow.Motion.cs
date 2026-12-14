@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
 using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 
@@ -9,14 +10,14 @@ namespace HandEyes;
 
 internal sealed partial class WorkcellWindow
 {
-    private readonly Viewport3D viewport = new() { ClipToBounds = true, MinHeight = 300 };
+    private readonly Viewport3D viewport = new() { ClipToBounds = true, MinHeight = 110 };
     private readonly Model3DGroup sceneModels = new();
     private readonly PerspectiveCamera viewCamera = new() { FieldOfView = 50 };
     private readonly Slider timeline = new() { Minimum = 0, IsSnapToTickEnabled = true, TickFrequency = 1 };
     private readonly Slider azimuth = new() { Minimum = -180, Maximum = 180, Value = -125, Width = 110 };
-    private readonly Slider elevation = new() { Minimum = 10, Maximum = 85, Value = 35, Width = 110 };
+    private readonly Slider elevation = new() { Minimum = 0, Maximum = 89.9, Value = 35, Width = 110 };
     private readonly Slider zoom = new() { Minimum = .55, Maximum = 2.8, Value = 1, Width = 85 };
-    private readonly DispatcherTimer playback = new() { Interval = TimeSpan.FromMilliseconds(32) };
+    private readonly DispatcherTimer playback = new() { Interval = TimeSpan.FromMilliseconds(30) };
     private readonly CopyText playbackStatus = Readout(), motionFrameText = Readout();
     private readonly ComboBox motionMode = Choices("夹爪路径预览","教学 UR5 整臂");
     private readonly ComboBox axesView = Choices("抓取与路径","相机与工件","工具与法兰");
@@ -44,6 +45,25 @@ internal sealed partial class WorkcellWindow
             playback.Start();
         }), Button("暂停",playback.Stop),Button("上一步",() => timeline.Value--),
             Button("下一步",() => timeline.Value++)));
+        var speed=Choices("0.5×","1×","2×");
+        speed.SelectedIndex=1;
+        speed.SelectionChanged+=(_,_)=>playback.Interval=TimeSpan.FromMilliseconds(60>>speed.SelectedIndex);
+        void View(double a,double e){azimuth.Value=a;elevation.Value=e;zoom.Value=1;PositionView();}
+        var bar=(WrapPanel)top.Children[0];
+        bar.Children.Add(speed);
+        bar.Children.Add(Button("等轴测",()=>View(-125,35)));
+        bar.Children.Add(Button("俯视",()=>View(-90,89.9)));
+        bar.Children.Add(Button("正视",()=>View(-90,0)));
+        bar.Children.Add(Button("侧视",()=>View(0,0)));
+        bar.Children.Add(Button("进入",()=>Jump("进入")));
+        bar.Children.Add(Button("闭爪",()=>Jump("闭爪")));
+        bar.Children.Add(Button("撤离",()=>Jump("撤离")));
+        void Jump(string stage)
+        {
+            if(motion==null)return;
+            int i=motion.Frames.ToList().FindIndex(f=>f.Stage.Contains(stage));
+            if(i>=0){playback.Stop();timeline.Value=i;}
+        }
         top.Children.Add(timeline);
         top.Children.Add(playbackStatus);
         top.Children.Add(new Expander { Header = "视角与坐标轴",
@@ -56,6 +76,18 @@ internal sealed partial class WorkcellWindow
         layout.Children.Add(motionFrameText);
         var backdrop = new Border { Background = new SolidColorBrush(Color.FromRgb(226,236,246)), Child = viewport };
         layout.Children.Add(backdrop);
+        Point drag=default;
+        backdrop.MouseLeftButtonDown+=(_,e)=>{ drag=e.GetPosition(backdrop); backdrop.CaptureMouse(); };
+        backdrop.MouseLeftButtonUp+=(_,_)=>backdrop.ReleaseMouseCapture();
+        backdrop.MouseMove+=(_,e)=>{
+            if(!backdrop.IsMouseCaptured)return;
+            var p=e.GetPosition(backdrop);
+            azimuth.Value=((azimuth.Value+(p.X-drag.X)*.45+540)%360)-180;
+            elevation.Value+=(p.Y-drag.Y)*.35;
+            drag=p;
+        };
+        backdrop.MouseWheel+=(_,e)=>{zoom.Value*=Math.Pow(.85,e.Delta/120d);e.Handled=true;};
+        viewport.SizeChanged+=(_,_)=>PositionView();
         viewport.Camera = viewCamera;
         viewport.Children.Add(new ModelVisual3D { Content = new AmbientLight(Color.FromRgb(150,150,150)) });
         viewport.Children.Add(new ModelVisual3D { Content = new DirectionalLight(Colors.White,new(-1,-2,-3)) });
@@ -94,6 +126,7 @@ internal sealed partial class WorkcellWindow
         motionBoxes = [];
         timeline.Value = 0;
         timeline.Maximum = 0;
+        partIndex=0;
         sceneModels.Children.Clear();
         motionFrameText.Text = "";
         playbackStatus.Text = "先在「抓取换算」计算抓取目标。";
@@ -130,7 +163,13 @@ internal sealed partial class WorkcellWindow
             var target = GraspGeometry.Origin(grasp.BaseFromGraspTcp!);
             viewFocus = ((Vector3D)target).Length > 1250 ? new(-220,-65,180) :
                 new(target.X*.5,target.Y*.5,Math.Max(230,Math.Clamp(target.Z,100,550)*.5+110));
-            viewDistance = 1650;
+            // 对全部轨迹采样求空间范围，保持播放期间相机不动。
+            var positions=motion.Frames.SelectMany(f=>f.Joints==null ? new[]{f.Tcp} :
+                WorkcellMotion.Chain(f.Joints).Append(f.Tcp)).Select(GraspGeometry.Origin)
+                .Append(new Point3D()).Concat(motionBoxes.SelectMany(b=>new[]{b.Min,b.Max})).ToArray();
+            viewFocus=new((positions.Min(p=>p.X)+positions.Max(p=>p.X))/2,
+                (positions.Min(p=>p.Y)+positions.Max(p=>p.Y))/2,(positions.Min(p=>p.Z)+positions.Max(p=>p.Z))/2);
+            viewDistance=Math.Max(900,(positions.Max(p=>(p-viewFocus).Length)+65)*3.55);
             playbackStatus.Text = motion.Issue is {} issue ?
                 $"{issue}。切回「夹爪路径预览」可查看原坐标的完整进退动作。" :
                 "教学 UR5 整臂轨迹已生成。" + (motionBoxes.Length > 0 ? $"已检查 {motionBoxes.Length} 个场景箱体。" : "已检查关节限位。");
@@ -157,7 +196,8 @@ internal sealed partial class WorkcellWindow
     {
         double yaw = azimuth.Value*Math.PI/180, pitch = elevation.Value*Math.PI/180;
         var pivot = viewFocus;
-        double distance = viewDistance*zoom.Value;
+        double aspect=viewport.ActualWidth/Math.Max(1,viewport.ActualHeight);
+        double distance = viewDistance*zoom.Value*Math.Max(1,aspect/1.48);
         var v = distance*new Vector3D(Math.Cos(yaw)*Math.Cos(pitch),Math.Sin(yaw)*Math.Cos(pitch),Math.Sin(pitch));
         viewCamera.Position = pivot+v;
         viewCamera.LookDirection = -v;
@@ -166,7 +206,7 @@ internal sealed partial class WorkcellWindow
 
     private void RenderMotion()
     {
-        sceneModels.Children.Clear();
+        partIndex=0;
         if (motion is not { Frames.Count: > 0 } trajectory || candidate == null) return;
         int index = (int)timeline.Value;
         var current = trajectory.Frames[index];
@@ -180,14 +220,20 @@ internal sealed partial class WorkcellWindow
                 box.Name == "台面" ? Colors.LightSteelBlue : Colors.BurlyWood);
         if (chain != null)
         {
-            Box(new(-65,-65,-18),new(65,65,0),Colors.SlateGray);
+            for(int n=-6;n<=6;n++)
+            {
+                Rod(new(-600,n*100,-20),new(600,n*100,-20),.8,Colors.LightSlateGray);
+                Rod(new(n*100,-600,-20),new(n*100,600,-20),.8,Colors.LightSlateGray);
+            }
+            Rod(new(0,0,-18),new(0,0,0),65,Colors.SlateGray);
             for (int i = 0; i < 6; i++)
             {
                 var a = GraspGeometry.Origin(chain[i]);
                 var b = GraspGeometry.Origin(chain[i+1]);
                 Rod(a,b,i == 0 ? 30 : 22,i % 2 == 0 ? Colors.SteelBlue : Colors.LightSlateGray);
-                var radius = new Vector3D(18,18,18);
-                Box(b-radius,b+radius,Colors.DimGray);
+                var axis=GraspGeometry.Axis(chain[i+1],2);
+                Rod(b-axis*34,b+axis*34,34,Colors.SlateGray);
+                Rod(b+axis*34,b+axis*36,28,Colors.LightSkyBlue);
             }
         }
         var tcp = GraspGeometry.Origin(current.Tcp);
@@ -234,6 +280,7 @@ internal sealed partial class WorkcellWindow
             var r = new Vector3D(8,8,8);
             Box(tcp-r,tcp+r,Colors.Crimson);
         }
+        while(sceneModels.Children.Count>partIndex) sceneModels.Children.RemoveAt(sceneModels.Children.Count-1);
         var joints = current.Joints == null ? "" : $"  ·  关节角 {string.Join("  ",current.Joints.Select(a => $"{a:F1}°"))}";
         motionFrameText.Text = $"{current.Stage}  ·  采样 {index+1}/{trajectory.Frames.Count}{joints}\n" +
             $"基座系 TCP ({tcp.X:F2}, {tcp.Y:F2}, {tcp.Z:F2}) mm · {EulerText(current.Tcp)}°";
@@ -261,7 +308,7 @@ internal sealed partial class WorkcellWindow
         var x = Vector3D.CrossProduct(z,Math.Abs(z.Z) > .8 ? new(0,1,0) : new(0,0,1));
         x.Normalize();
         var y = Vector3D.CrossProduct(z,x);
-        Part(GraspGeometry.Pose(a+(b-a)/2,x,y,z),new(2*radius,2*radius,length),color);
+        Part(GraspGeometry.Pose(a+(b-a)/2,x,y,z),new(2*radius,2*radius,length),color,true);
     }
 
     private void Box(Point3D min,Point3D max,Color color)
@@ -270,15 +317,56 @@ internal sealed partial class WorkcellWindow
         Part(GraspGeometry.PoseSix([center.X,center.Y,center.Z,0,0,0]),max-min,color);
     }
 
-    private void Part(double[] pose,Vector3D size,Color color)
+    private int partIndex;
+    private static readonly MeshGeometry3D Cylinder=MakeMesh(true), Cube=MakeMesh(false);
+    private readonly Dictionary<Color,Material> materials=new();
+
+    private static MeshGeometry3D MakeMesh(bool round)
     {
-        var mesh = new MeshGeometry3D();
-        for (int i = 0; i < 8; i++)
-            mesh.Positions.Add(LessonGeometry.Transform(pose,new(
-                (i%2-.5)*size.X,((i/2)%2-.5)*size.Y,(i/4-.5)*size.Z)));
-        foreach (var index in new[] {0,2,1,1,2,3,4,5,6,5,7,6,0,1,4,1,5,4,
-            2,6,3,3,6,7,0,4,2,2,4,6,1,3,5,3,7,5}) mesh.TriangleIndices.Add(index);
-        var material = new DiffuseMaterial(new SolidColorBrush(color));
-        sceneModels.Children.Add(new GeometryModel3D(mesh,material));
+        var mesh=new MeshGeometry3D();
+        if(round)
+        {
+            const int n=24;
+            for(int i=0;i<n;i++)
+            {
+                double a=2*Math.PI*i/n,x=.5*Math.Cos(a),y=.5*Math.Sin(a);
+                mesh.Positions.Add(new(x,y,-.5)); mesh.Positions.Add(new(x,y,.5));
+                int j=2*i,k=2*((i+1)%n);
+                foreach(int index in new[]{j,k,j+1,k,k+1,j+1,2*n,k,j,2*n+1,j+1,k+1}) mesh.TriangleIndices.Add(index);
+            }
+            mesh.Positions.Add(new(0,0,-.5)); mesh.Positions.Add(new(0,0,.5));
+        }
+        else
+        {
+            for(int i=0;i<8;i++) mesh.Positions.Add(new(i%2-.5,(i/2)%2-.5,i/4-.5));
+            foreach(int index in new[]{0,2,1,1,2,3,4,5,6,5,7,6,0,1,4,1,5,4,
+                2,6,3,3,6,7,0,4,2,2,4,6,1,3,5,3,7,5}) mesh.TriangleIndices.Add(index);
+        }
+        mesh.Freeze();
+        return mesh;
+    }
+
+    // WPF 三维矩阵使用行向量，按局部轴缩放后将列向量位姿转置。
+    private void Part(double[] p,Vector3D size,Color color,bool round=false)
+    {
+        if(!materials.TryGetValue(color,out var material))
+        {
+            material=new DiffuseMaterial(new SolidColorBrush(color));
+            material.Freeze();
+            materials.Add(color,material);
+        }
+        if(partIndex==sceneModels.Children.Count)
+            sceneModels.Children.Add(new GeometryModel3D{Transform=new MatrixTransform3D()});
+        var model=(GeometryModel3D)sceneModels.Children[partIndex++];
+        var mesh=round?Cylinder:Cube;
+        if(model.Geometry!=mesh)model.Geometry=mesh;
+        if(model.Material!=material)model.Material=material;
+        var transform=(MatrixTransform3D)model.Transform;
+        var matrix=new Matrix3D(
+            size.X*p[0],size.X*p[4],size.X*p[8],0,
+            size.Y*p[1],size.Y*p[5],size.Y*p[9],0,
+            size.Z*p[2],size.Z*p[6],size.Z*p[10],0,
+            p[3],p[7],p[11],1);
+        if(transform.Matrix!=matrix)transform.Matrix=matrix;
     }
 }

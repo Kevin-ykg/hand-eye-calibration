@@ -34,11 +34,16 @@ public partial class MainWindow
         ShowChart.IsChecked = validation && chartVisible;
         Scene.Visibility = validation && chartVisible ? Visibility.Collapsed : Visibility.Visible;
         Chart.Visibility = validation && chartVisible ? Visibility.Visible : Visibility.Collapsed;
-        FrameTable.Columns[2].Visibility = FrameTable.Columns[3].Visibility =
+        Metric.Visibility=validation ? Visibility.Visible : Visibility.Collapsed;
+        bool cameraChart=Current==Lesson.Intrinsics && cameraReview!=null;
+        Analysis.Visibility=cameraChart ? Visibility.Visible : Visibility.Collapsed;
+        Heat.Visibility=Current==Lesson.Intrinsics && (!cameraChart || Analysis.SelectedIndex==0) ? Visibility.Visible : Visibility.Collapsed;
+        FrameTable.Columns[5].Visibility=validation ? Visibility.Collapsed : Visibility.Visible;
+        FrameTable.Columns[4].Visibility=FrameTable.Columns[2].Visibility = FrameTable.Columns[3].Visibility =
             validation && reveal ? Visibility.Visible : Visibility.Collapsed;
         ResetSceneView.Visibility = ShowChart.IsChecked != true
             ? Visibility.Visible : Visibility.Collapsed;
-        SceneTitle.Text = ShowChart.IsChecked == true ? "留出帧像素误差"
+        SceneTitle.Text = ShowChart.IsChecked == true ? "验证误差"
             : Current == Lesson.Intrinsics ? "标定组的角点覆盖 · 当前帧用蓝点标记"
             : IsCameraReference() ? "相机参照 · 固定相机原点"
             : Current == Lesson.Validation && reveal ? "基座参照 · 橙色预测板 / 蓝色 PnP 板"
@@ -47,6 +52,8 @@ public partial class MainWindow
         Scene.ToolTip = SceneTitle.ToolTip = Current == Lesson.Intrinsics
             ? "拖动平移 · 滚轮以鼠标位置缩放 · 双击复位"
             : "左键旋转 · 右键或 Shift + 左键平移 · 滚轮以鼠标位置缩放 · 双击复位。X 红、Y 绿、Z 蓝。";
+        if(cameraChart && Analysis.SelectedIndex>0)
+            SceneTitle.Text=Analysis.SelectedIndex==1?"重投影 RMS (px)":"理想位置 → 畸变位置";
         RenderScene();
         RenderChart();
     }
@@ -193,13 +200,14 @@ public partial class MainWindow
 
     private void RenderScene()
     {
-        if (Scene == null) return;
+        if (Scene == null || Scene.Visibility==Visibility.Collapsed) return;
         Scene.Children.Clear();
         coverageLayer = null;
         if (Scene.ActualWidth < 80 || Scene.ActualHeight < 70) return;
         if (Current == Lesson.Intrinsics)
         {
-            DrawCameraCoverage();
+            if(cameraReview!=null && Analysis.SelectedIndex>0)DrawCameraAnalysis(cameraReview.Selected);
+            else DrawCameraCoverage();
             return;
         }
         var systems = new List<SceneAxes>();
@@ -351,6 +359,52 @@ public partial class MainWindow
         AddText(Scene,$"基座 XY 平面 · 网格 {step:G} mm",new(10,Scene.ActualHeight-17));
     }
 
+    private (Detections Source,double Scale,bool Heat,DrawingGroup Drawing)? coverageCache;
+    private bool heatMap;
+    private void DrawCameraAnalysis(IntrinsicsFit fit)
+    {
+        if(Analysis.SelectedIndex==1)
+        {
+            double step=(Scene.ActualWidth-38)/fit.FrameRms.Count;
+            double maximum=Math.Max(.001,fit.FrameRms.Values.Max());
+            int i=0;
+            AddText(Scene,$"{maximum:F2}",new(0,1));
+            foreach(var f in detections!.Training)
+            {
+                if(!fit.FrameRms.TryGetValue(f.Frame.Id,out var rms))continue;
+                double h=Math.Max(1,rms/maximum*(Scene.ActualHeight-30));
+                var bar=new Rectangle { Width=Math.Max(1,step-2),Height=h,Fill=Selected==f?Brushes.DarkOrange:Tea,
+                    ToolTip=$"{f.Frame.Id}   {rms:F4} px",Cursor=Cursors.Hand };
+                bar.MouseLeftButtonDown+=(_,e)=>{e.Handled=true;SelectFrame(f);};
+                Canvas.SetLeft(bar,34+step*i);Canvas.SetTop(bar,Scene.ActualHeight-22-h);
+                Scene.Children.Add(bar);
+                if(step>f.Frame.Id.Length*8+5) AddText(Scene,f.Frame.Id,new(34+i*step,Scene.ActualHeight-20));
+                i++;
+            }
+            return;
+        }
+
+        // 使用原始内参将归一化射线重新投影，显示从理想像素到原图的位移。
+        var c=fit.Camera;
+        double scale=Math.Min((Scene.ActualWidth-28)/c.Width,(Scene.ActualHeight-36)/c.Height);
+        var start=new Point((Scene.ActualWidth-c.Width*scale)/2,8);
+        double max=0;
+        for(int i=0;i<=16;i++)
+            for(int j=0;j<=10;j++)
+            {
+                var uv=new Point(i*(c.Width-1)/16d,j*(c.Height-1)/10d);
+                var p=ProjectionSteps.FromCamera(new((uv.X-c.K[2])/c.K[0],(uv.Y-c.K[5])/c.K[4],1),c);
+                if(p==null)continue;
+                var v=p.Pixel-uv;
+                max=Math.Max(max,v.Length);
+                var a=start+(Vector)uv*scale;
+                var b=a+v*scale;
+                AddLine(Scene,a,b,Tea,1.4);
+                Dot(b,Brushes.DarkOrange,1.5);
+            }
+        AddText(Scene,$"采样最大位移 {max:F2} px · 橙点为原图位置",new(9,Scene.ActualHeight-20));
+    }
+
     private void DrawCameraCoverage()
     {
         if (detections is not {} captured || captured.Training is not { Length: > 0 } training ||
@@ -369,17 +423,52 @@ public partial class MainWindow
         coverageLayer = layer;
         layer.Children.Add(field);
         Scene.Children.Add(layer);
-        void Draw(double[] pixels, Brush brush, double radius, int stride = 1, int offset = 0)
+        // 整批观测绘入冻结的绘图组，切帧只重画选中层，避免创建数千个控件。
+        void Draw(DrawingContext dc,double[] xy,Brush brush,double radius)
         {
-            for (int i = 2*offset; i < pixels.Length; i+=2*stride)
-                Dot(origin+new Vector(pixels[i]*scale,pixels[i+1]*scale),brush,radius,layer);
+            for(int i=0;i<xy.Length;i+=2)
+                dc.DrawEllipse(brush,null,new(xy[i]*scale,xy[i+1]*scale),radius,radius);
         }
-        int stride = Math.Max(1, (int)Math.Ceiling(training.Sum(f => f.Detected!.Length/2.0)/4000));
-        for (int i = 0; i < training.Length; i++)
-            Draw(training[i].Detected!,Brushes.LightSeaGreen,1.3,stride,i%stride);
-        if (Selected is { HeldOut:false, Detected:{} points }) Draw(points,Brushes.RoyalBlue,2.1);
+        if(coverageCache is not {} cached || cached.Source!=captured || cached.Scale!=scale || cached.Heat!=heatMap)
+        {
+            var background=new DrawingGroup();
+            using(var dc=background.Open())
+            {
+                if(!heatMap)
+                    foreach(var frame in training) Draw(dc,frame.Detected!,Brushes.LightSeaGreen,1);
+                else
+                {
+                    int[] density=new int[12*8];
+                    foreach(var frame in training)
+                    {
+                        var xy=frame.Detected!;
+                        for(int i=0;i<xy.Length;i+=2)
+                            density[Math.Clamp((int)(xy[i]*12/captured.Width),0,11)+12*Math.Clamp((int)(xy[i+1]*8/captured.Height),0,7)]++;
+                    }
+                    double dx=field.Width/12,dy=field.Height/8,max=density.Max();
+                    for(int i=0;i<density.Length;i++)
+                        dc.DrawRectangle(new SolidColorBrush(Color.FromArgb((byte)(230*Math.Sqrt(density[i]/max)),0,133,134)),null,
+                            new Rect(i%12*dx,i/12*dy,dx,dy));
+                }
+            }
+            background.Freeze();
+            coverageCache=(captured,scale,heatMap,background);
+        }
+        var drawing = new DrawingGroup();
+        using(var dc=drawing.Open())
+        {
+            dc.PushClip(new RectangleGeometry(new Rect(0,0,field.Width,field.Height)));
+            dc.DrawRectangle(Brushes.White,null,new Rect(0,0,field.Width,field.Height));
+            dc.DrawDrawing(coverageCache.Value.Drawing);
+            if(Selected is { HeldOut:false,Excluded:false,Detected:{} points }) Draw(dc,points,Brushes.RoyalBlue,1.65);
+            dc.Pop();
+        }
+        drawing.Freeze();
+        var image=new Image { Source=new DrawingImage(drawing), Width=field.Width,Height=field.Height };
+        Canvas.SetLeft(image,origin.X); Canvas.SetTop(image,origin.Y);
+        layer.Children.Add(image);
         UpdateCoverageTransform();
-        AddText(Scene,$"{training.Length} 张有效标定图 · 拖动平移 · 滚轮缩放" + (stride > 1 ? " · 采样显示" : ""),new(8,Scene.ActualHeight-18));
+        AddText(Scene,$"{training.Length} 张有效标定图 · 拖动平移 · 滚轮缩放" + (heatMap ? " · 深色较密" : ""),new(8,Scene.ActualHeight-18));
     }
 
     private Ellipse Dot(Point point, Brush fill, double radius, Canvas? layer = null)

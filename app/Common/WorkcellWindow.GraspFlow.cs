@@ -74,11 +74,16 @@ internal sealed partial class WorkcellWindow
         flow.Children.Add(TwoColumns(StepCard(grip),StepCard(path)));
 
         var results = StepPanel("5  计算抓取目标并演示");
-        results.Children.Add(inputStatus);
-        results.Children.Add(Row(Button("计算并预览",CalculateAndPreview,graspError),
-            Button("仅计算",CalculateSelected,graspError),exportGrasp));
-        graspError.Foreground = Brushes.Firebrick;
-        results.Children.Add(graspError);
+        var shell=new DockPanel();
+        var actions=new StackPanel{ Margin=new Thickness(16,0,16,6) };
+        var preview=Button("计算并预览",CalculateAndPreview,graspError);
+        preview.Background=Brushes.Teal; preview.Foreground=Brushes.White;
+        actions.Children.Add(Row(preview,Button("仅计算",CalculateSelected,graspError),exportGrasp));
+        actions.Children.Add(inputStatus);
+        graspError.Foreground=Brushes.Firebrick;
+        actions.Children.Add(graspError);
+        DockPanel.SetDock(actions,Dock.Bottom);
+        shell.Children.Add(actions);
         results.Children.Add(positions);
         var details = new StackPanel();
         details.Children.Add(calculation);
@@ -87,7 +92,9 @@ internal sealed partial class WorkcellWindow
         results.Children.Add(calculationDetails);
         flow.Children.Add(StepCard(results));
         WireGraspInputs();
-        return Scroll(flow);
+        var scroll=Scroll(flow);
+        shell.Children.Add(scroll);
+        return shell;
     }
 
     private void CalculateAndPreview()

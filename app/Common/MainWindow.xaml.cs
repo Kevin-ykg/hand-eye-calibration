@@ -38,6 +38,7 @@ public partial class MainWindow : Window
     {
         this.setup = setup;
         InitializeComponent();
+        SetupWorkspace();
         Loaded += FitStartupWindow;
         string mode = setup == Setup.EyeInHand ? "眼在手上" : "眼在手外";
         Heading.Text = Title = mode + " · 标定工作台";
@@ -76,7 +77,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            var window = new WorkcellWindow(setup,null) { Owner = this };
+            var window = new WorkcellWindow(setup,result==null ? null : CalibrationArtifact.FromRun(result)) { Owner = this };
             window.ShowDialog();
         }
         catch (Exception error) { ShowError(error); }
@@ -97,6 +98,7 @@ public partial class MainWindow : Window
             {
                 var (folder,csv,options) = (dialog.Folder,dialog.PoseFile,dialog.Options);
                 await OpenDataset(() => Datasets.Import(folder,csv,options));
+                source=new(folder,csv,options);
             }
         }
         catch (Exception error) { ShowError(error); }
@@ -105,9 +107,9 @@ public partial class MainWindow : Window
     private Task OpenDataset(Func<Dataset> read) => Work(async progress =>
     {
         var token = operation!.Token;
-        var next = await Task.Run(read,token);
+        var next = await Timed("read",read,token);
         Detections found;
-        try { found = await Task.Run(() => Calibration.Detect(next,progress,token),token); }
+        try { found = await Timed("detect",() => Calibration.Detect(next,progress,token),token); }
         catch (InvalidDataException error) when (next.Issues.Count > 0)
         {
             throw new InvalidDataException(error.Message + "\n\n" +
@@ -122,6 +124,13 @@ public partial class MainWindow : Window
 
     private void SetData(Dataset dataset)
     {
+        FrameTable.ItemsSource=null;
+        priorValidation=null;
+        fkDemo=false;
+        changes.Clear();
+        source=null;
+        Analysis.SelectedIndex=0;
+        ClearPreviews();
         data = dataset;
         detections = null;
         observed = reveal = false;
@@ -131,6 +140,7 @@ public partial class MainWindow : Window
         handEye = null;
         result = null;
         accuracyResults.Clear();
+        stability=null;
         point = 0;
         pairSecond = null;
         comparison = dataset.ImagesOnly && dataset.Camera != null ? 1 : 0;
@@ -181,7 +191,7 @@ public partial class MainWindow : Window
         if (detections != null) return;
         var dataset = data ?? throw new InvalidOperationException("请先加载数据。");
         var token = operation?.Token ?? default;
-        var found = await Task.Run(() => Calibration.Detect(dataset,progress,token),token);
+        var found = await Timed("detect",() => Calibration.Detect(dataset,progress,token),token);
         token.ThrowIfCancellationRequested();
         detections = found;
         LoadFrames(detections.Frames);
@@ -197,7 +207,7 @@ public partial class MainWindow : Window
         var reference = data.Camera;
         var model = RequestedFit;
         var token = operation?.Token ?? default;
-        var review = await Task.Run(() => IntrinsicsReview.Calculate(board,detected,reference,model),token);
+        var review = await Timed("intrinsics",() => IntrinsicsReview.Calculate(board,detected,reference,model),token);
         token.ThrowIfCancellationRequested();
         cameraReview = review;
         Status.Text = $"相机参数估计完成 · {cameraReview.Selected.FrameRms.Count} 帧 · RMS {cameraReview.Selected.Rms:F3} px" +
@@ -224,11 +234,13 @@ public partial class MainWindow : Window
             handEye = null;
             result = null;
             accuracyResults.Clear();
+            stability=null;
+            priorValidation=null;
             foreach (var obs in detections.Frames)
             {
                 obs.CameraFromBoard = obs.RotationVector = obs.Reprojected = obs.Predicted = obs.PredictedPose = null;
                 obs.Millimetres = obs.Degrees = obs.Pixels = null;
-                if (obs.Detected != null) obs.Status = "已检测";
+                if (obs.Detected != null) obs.Status = obs.Excluded?"已停用":"已检测";
             }
             FrameTable.Items.Refresh();
         }
@@ -250,7 +262,7 @@ public partial class MainWindow : Window
         var (board, detected, camera) = (data!.Board, detections!, FormalCamera!);
         var token = operation?.Token ?? default;
         var working = detected with { Frames = detected.Frames.Select(frame => frame.Copy()).ToList() };
-        await Task.Run(() => Calibration.Observe(board,working,camera,token),token);
+        await Timed("pnp",() => { Calibration.Observe(board,working,camera,token); return working; },token);
         token.ThrowIfCancellationRequested();
         detections = working;
         observed = true;
@@ -268,7 +280,7 @@ public partial class MainWindow : Window
         Status.Text = "正在用有效标定帧求解手眼刚体变换";
         var detected = detections!;
         var token = operation?.Token ?? default;
-        var fit = await Task.Run(() => Calibration.Fit(setup,detected),token);
+        var fit = await Timed("park",() => Calibration.Fit(setup,detected),token);
         token.ThrowIfCancellationRequested();
         handEye = fit;
         Status.Text = "已求出手眼变换与板安装关系";
@@ -281,18 +293,21 @@ public partial class MainWindow : Window
         var (dataset, detected, camera, fit) = (data!, detections!, FormalCamera!, handEye!);
         var token = operation?.Token ?? default;
         var working = detected with { Frames = detected.Frames.Select(frame => frame.Copy()).ToList() };
-        var verified = await Task.Run(() => Calibration.Verify(dataset,setup,working,camera,fit,token),token);
+        var verified = await Timed("validation",() => Calibration.Verify(dataset,setup,working,camera,fit,token),token);
         token.ThrowIfCancellationRequested();
         result = verified;
         detections = working;
         LoadFrames(working.Frames);
-        Status.Text = "已完成留出验证，可先观察橙圈，再显示实测";
+        Status.Text = Teaching.IsChecked==true ? "已完成留出验证，可先观察橙圈，再显示实测" :
+            "留出验证完成 · 点击误差柱或右侧指标定位对应帧";
     }
 
     private async Task Work(Func<IProgress<string>, Task> action)
     {
         if (busy) return;
         busy = true;
+        elapsed.Restart();
+        Scope.IsEnabled=ToggleFrame.IsEnabled=Teaching.IsEnabled=false;
         using var cancellation = new CancellationTokenSource();
         operation = cancellation;
         Actions.IsEnabled = Steps.IsEnabled = FrameTable.IsEnabled = InspectorTabs.IsEnabled = false;
@@ -301,11 +316,14 @@ public partial class MainWindow : Window
         CancelWorkButton.IsEnabled = true;
         CancelWorkButton.Visibility = Visibility.Visible;
         try { await action(new Progress<string>(message =>
-            { if (operation == cancellation && !cancellation.IsCancellationRequested) Status.Text = message; })); }
+            { if (operation == cancellation && !cancellation.IsCancellationRequested) ProgressText(message); })); }
         finally
         {
             operation = null;
             busy = false;
+            elapsed.Stop();
+            UpdateResources();
+            Scope.IsEnabled=Teaching.IsEnabled=true;
             Actions.IsEnabled = Steps.IsEnabled = FrameTable.IsEnabled = InspectorTabs.IsEnabled = true;
             BusyBar.Visibility = Visibility.Collapsed;
             CancelWorkButton.Visibility = Visibility.Collapsed;
@@ -367,8 +385,8 @@ public partial class MainWindow : Window
     {
         if (Inspector == null) return;
         matrixChoice = 0;
-        reveal = false;
-        chartVisible = false;
+        reveal = Current==Lesson.Validation && Teaching.IsChecked!=true;
+        chartVisible = reveal;
         SetLayers();
         InspectorScroll.ScrollToTop();
         MethodScroll.ScrollToTop();
@@ -378,6 +396,7 @@ public partial class MainWindow : Window
     private void LoadFrames(List<Observation> frames)
     {
         string? previous = Selected?.Frame.Id;
+        Scope.SelectedIndex=0;
         FrameTable.ItemsSource = frames;
         SelectFrame(frames.FirstOrDefault(f => f.Frame.Id == previous) ?? frames.FirstOrDefault());
         if (frames.Count == 0) FrameChanged(FrameTable, null!);
@@ -386,6 +405,7 @@ public partial class MainWindow : Window
     private void SelectFrame(Observation? obs)
     {
         if (obs == null) return;
+        if (!FrameTable.Items.Contains(obs)) Scope.SelectedIndex=0;
         FrameTable.SelectedItem = obs;
         FrameTable.ScrollIntoView(obs);
     }
@@ -393,25 +413,21 @@ public partial class MainWindow : Window
     private void FrameChanged(object sender, SelectionChangedEventArgs e)
     {
         if (Photo is null) return;
-        reveal = false;
-        if (Current == Lesson.Validation) DetectedLayer.IsChecked = false;
+        reveal=Current==Lesson.Validation && Teaching.IsChecked!=true;
+        if(Current==Lesson.Validation) DetectedLayer.IsChecked=reveal;
         var obs = Selected;
         string? path = obs?.Frame.Image;
         if (path != photoPath)
         {
-            photoBitmap = null;
-            photoPath = path;
-            try { if (path != null) photoBitmap = Datasets.Image(path); }
-            catch (Exception err) when (err is IOException or NotSupportedException or FileFormatException) { }
-            Photo.ShowImage(photoBitmap);
-            ResetComparisonCache();
+            RequestImage(path);
         }
-        if (!busy) RefreshLesson();
+        if (!busy && !decodeTask.IsCompleted) { UpdateFrameDetails(); if(!cameraPanelReady || data?.ImagesOnly==true) Inspector.Children.Clear(); }
+        else if (!busy) RefreshLesson();
     }
 
     private void SetLayers()
     {
-        DetectedLayer.IsChecked = Current != Lesson.Validation;
+        DetectedLayer.IsChecked = Current != Lesson.Validation || reveal;
         PnpLayer.IsChecked = Current == Lesson.Pnp;
         PredictionLayer.IsChecked = Current == Lesson.Validation;
     }
@@ -437,7 +453,14 @@ public partial class MainWindow : Window
             File.WriteAllText(System.IO.Path.Combine(folder,"camera.json"),System.Text.Json.JsonSerializer.Serialize(camera,
                 new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         }
-        else Reports.Export(result ?? throw new InvalidOperationException("请先完成标定。"), folder);
+        else
+        {
+            Reports.Export(result ?? throw new InvalidOperationException("请先完成标定。"),folder);
+            if(accuracyResults.Count>0 || stability!=null)
+                WorkcellFiles.Save(System.IO.Path.Combine(folder,"experiments.json"),new{
+                    Official="Park", CalibrationVersion=CalibrationArtifact.FromRun(result).Version,
+                    Trials=accuracyResults,Stability=stability?.Value });
+        }
         Status.Text = "已导出到 " + folder;
     }
 
@@ -474,8 +497,7 @@ public partial class MainWindow : Window
 
     private void WorstClicked(object sender, RoutedEventArgs e)
     {
-        Steps.SelectedIndex = (int)Lesson.Validation;
-        SelectFrame(result?.Holdout.MaxBy(f => f.Pixels));
+        Locate(result?.Holdout.MaxBy(Score));
     }
 
     private void ChartResized(object sender, SizeChangedEventArgs e) => RenderChart();
@@ -484,38 +506,41 @@ public partial class MainWindow : Window
     {
         if (Chart is null) return;
         Chart.Children.Clear();
+        if(!chartVisible)return;
         var values = result?.Holdout.ToArray();
         if (values is not { Length: > 0 } || Chart.ActualWidth < 100 || Chart.ActualHeight < 65) return;
-        var max = Math.Max(.01, values.Max(f => f.Pixels!.Value));
+        var max = Math.Max(.01, values.Max(Score));
         var width = Chart.ActualWidth - 62;
         var height = Chart.ActualHeight - 49;
         AddLine(Chart, new(39,18), new(39,height+18), Brushes.LightSlateGray, 1);
         AddLine(Chart, new(39,height+18), new(width+39,height+18), Brushes.LightSlateGray, 1);
-        AddText(Chart, $"{max:F1}", new(2,12));
+        AddText(Chart, max<1?$"{max:F3}":$"{max:F1}", new(0,6));
         AddText(Chart, "0", new(14,height+10));
-        AddText(Chart, "留出帧 · 像素 RMS · 点击柱形查看照片", new(42,height+22));
+        AddText(Chart, $"留出帧 · {Metric.Text} · 点击定位", new(42,height+22));
         for (int i = 0; i < values.Length; i++)
         {
             var f = values[i];
             double bar = width / values.Length;
-            double h = Math.Max(1, height*f.Pixels!.Value/max);
+            double h = Math.Max(1, height*Score(f)/max);
             var rectangle = new Rectangle { Width = Math.Max(1,bar-2), Height=h,
                 Fill = f == Selected ? Brushes.DarkOrange : Brushes.Teal,
-                ToolTip = $"帧 {f.Frame.Id} · {f.Pixels:F2} px", Tag=f };
+                ToolTip = $"帧 {f.Frame.Id} · {Score(f):F3} {Metric.Text}", Tag=f };
             Canvas.SetLeft(rectangle, 40+i*bar);
             Canvas.SetTop(rectangle, 18+height-h);
             Chart.Children.Add(rectangle);
+            string label=bar>=72?$"{f.Frame.Id}  {Score(f):F2}":f.Frame.Id;
+            if(bar>=label.Length*8+4) AddText(Chart,label,new(41+i*bar,height-h));
         }
     }
 
     private void ChartClicked(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is Rectangle { Tag: Observation obs }) SelectFrame(obs);
+        if (e.OriginalSource is Rectangle { Tag: Observation obs }) Locate(obs);
     }
 
     private static void AddText(Canvas canvas, string text, Point p, Brush? color = null)
     {
-        var label = new TextBlock { Text=text, Foreground=color ?? Brushes.DarkSlateGray, FontSize=13 };
+        var label = new TextBlock { Text=text, Foreground=color ?? Brushes.DarkSlateGray, FontSize=13, IsHitTestVisible=false };
         Canvas.SetLeft(label,p.X); Canvas.SetTop(label,p.Y);
         canvas.Children.Add(label);
     }

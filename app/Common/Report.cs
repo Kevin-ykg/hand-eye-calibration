@@ -49,8 +49,9 @@ internal static class Reports
             run.Dataset.Board.Charuco,
             PointsMm = run.Dataset.Board.Points,
             TrainingIds = run.Frames.Where(f => !f.HeldOut).Select(f => f.Frame.Id),
+            ExcludedIds = run.Frames.Where(f=>f.Excluded).Select(f=>f.Frame.Id),
             ValidationIds = run.Frames.Where(f => f.HeldOut).Select(f => f.Frame.Id),
-            SolverIds = run.Frames.Where(f => !f.HeldOut && f.CameraFromBoard != null).Select(f => f.Frame.Id),
+            SolverIds = run.Frames.Where(f => !f.HeldOut && !f.Excluded && f.CameraFromBoard != null).Select(f => f.Frame.Id),
             TrainingPoseGrouping = new { MaxMm = .5, MaxDeg = .15, Holdout = "every fifth group starting at third" },
             Validation = new { Pixel = px, Translation = mm, Rotation = deg },
             IndependentPlaneRmsMm = run.PlaneMm, IndependentPlaneReprojectionRmsPx = run.PlanePx,
@@ -100,19 +101,36 @@ internal static class Reports
         string source = run.Dataset.Source.StartsWith("https://", StringComparison.Ordinal)
             ? $"<a href='{H(run.Dataset.Source)}'>{H(run.Dataset.Name)}</a>"
             : H(run.Dataset.Name);
+        var quality=CameraImageQuality.Check(run.Frames,run.Camera.Width,run.Camera.Height);
+        string advice=string.Join("",quality.Items.Select(i=>
+            $"<li>{(i.Passed?"✓":"提醒")} {H(i.Name)} · {H(i.Reading)} {(i.Passed?"":H(i.Advice))}</li>"));
+        string bars=string.Join("",run.Holdout.Select(f=>
+            $"<div class='bar'><b>{H(f.Frame.Id)}</b><meter value='{Num(f.Pixels)}' max='{Num(Math.Max(.001,px.Max))}'></meter> <span>{Num(f.Pixels)} px</span></div>"));
         return $$"""
             <!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>手眼标定精度报告</title>
             <style>body{font:16px 'Microsoft YaHei',sans-serif;color:#182735;margin:40px auto;max-width:1050px;padding:0 20px}h1,h2{color:#102d43}
             table{border-collapse:collapse;width:100%}th,td{padding:9px 12px;border-bottom:1px solid #dae4ed;text-align:left}
-            th,pre{background:#edf4f9}pre{padding:18px;overflow:auto}.meta{color:#436277}</style>
-            <h1>手眼标定精度报告</h1><p class="meta">{{source}} · OpenCV 4.12 / Park</p>
+            th,pre{background:#edf4f9}pre{padding:18px;overflow:auto}.meta{color:#436277}
+            .head{background:#113346;color:white;padding:22px 26px;border-radius:10px}.head h1,.head a{color:white}
+            .scores{display:flex;gap:14px;margin:16px 0;flex-wrap:wrap}.scores div{background:#e6f5f2;flex:1;padding:18px;border-radius:8px}
+            .scores b{display:block;font-size:24px;color:#006860} .bar{display:flex;align-items:center;gap:14px}
+            .bar b{width:15%;overflow-wrap:anywhere}.bar meter{flex:1;height:22px}.bar span{width:125px}
+            tr:nth-child(even){background:#f6f9fb}h2{margin:30px 0 12px}pre{font:15px Consolas,monospace}
+            @media print{tr,pre,.scores{break-inside:avoid}.head,.head h1,.head a{background:white;color:black} }
+            </style>
+            <div class="head"><h1>手眼标定精度报告</h1><p>{{source}} · OpenCV 4.12 / Park · 标定版本 {{CalibrationArtifact.FromRun(run).Version}}</p></div>
+            <div class="scores"><div>留出预测 RMS<b>{{Num(px.Rms)}} px</b></div><div>板原点差 RMS<b>{{Num(mm.Rms)}} mm</b></div>
+            <div>板姿态差 RMS<b>{{Num(deg.Rms)}}°</b></div></div>
+            <p>本报告比较独立留出图像的观测与预测。工具实际到点精度需结合工位实测记录验收。</p>
+            <h2>采集诊断</h2><ul>{{advice}}</ul>
+            <h2>各留出帧预测误差</h2>{{bars}}
             <h2>{{run.Direction}}</h2><p>矩阵作用于列向量，平移单位 mm。</p><pre>{{Geometry.Show(run.Extrinsic)}}</pre>
             <h2>{{run.MountDirection}}</h2><pre>{{Geometry.Show(run.BoardMount)}}</pre>
             <p>frames.csv 中各 robot 列保存「{{run.Dataset.EndName}} → 基座」矩阵。</p>{{toolInfo}}
             <h2>留出姿态验证</h2><p>使用已冻结的标定结果预测标定板。平移及旋转与该帧的 PnP 位姿比较。像素误差为预测点与检测点距离的 RMS。</p>
             <table><tr><th>指标</th><th>有效帧数</th><th>RMS</th><th>最大</th><th>最大值帧号</th></tr>
             {{Metric("板位置差","mm",mm)}}{{Metric("板姿态差","°",deg)}}{{Metric("角点预测误差","px",px)}}</table>
-            <p>验证组有效 {{px.Count}} / {{run.Frames.Count(f => f.HeldOut)}} 帧。标定组使用 {{run.Frames.Count(f => !f.HeldOut && f.CameraFromBoard != null)}} 帧。</p>
+            <p>验证组有效 {{px.Count}} / {{run.Frames.Count(f => f.HeldOut)}} 帧。标定组使用 {{run.Frames.Count(f => !f.HeldOut && !f.Excluded && f.CameraFromBoard != null)}} 帧。</p>
             <p>{{reference}}{{plane}}</p>
             <h2>逐帧记录</h2><table><tr><th>ID</th><th>分组</th><th>状态</th><th>mm</th><th>°</th><th>px</th></tr>
             {{string.Join("",rows)}}</table>

@@ -34,7 +34,7 @@ internal sealed partial class WorkcellWindow : Window
     {
         this.mode = mode;
         Title = mode == Setup.EyeInHand ? "工位应用 · 眼在手上" : "工位应用 · 眼在手外";
-        Width = 1180; Height = 825; MinWidth = 760; MinHeight = 550; FontSize = 14;
+        Width = Math.Min(1240,SystemParameters.WorkArea.Width); Height = Math.Min(880,SystemParameters.WorkArea.Height); MinWidth = Math.Min(760,Width); MinHeight = Math.Min(490,Height); FontSize = 14;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = new SolidColorBrush(Color.FromRgb(238,245,249));
         FontFamily = new FontFamily("Microsoft YaHei UI");
@@ -45,24 +45,31 @@ internal sealed partial class WorkcellWindow : Window
                 if (Owner?.TryFindResource(type) is Style style) Resources[type] = style;
         };
 
-        var root = new DockPanel { Margin = new Thickness(16) };
+        var root = new DockPanel { Margin = new Thickness(12) };
         var top = new StackPanel();
-        header.FontSize = 17;
+        header.FontSize = 16;
         header.FontWeight = FontWeights.SemiBold;
-        top.Children.Add(header);
-        var calibrationStep = StepPanel("1  加载手眼标定");
-        calibrationStep.Children.Add(Row(Button("加载标定结果…",() => PickFile("标定结果 JSON|*.json",LoadCalibration)),
-            Button("运行教学样例",LoadTeaching),checkCalibration,Button("工位配置",ShowConfiguration)));
+        header.Foreground=Brushes.White;
+        top.Children.Add(new Border{Background=new SolidColorBrush(Color.FromRgb(15,49,68)),Child=header,
+            Padding=new Thickness(14,5,14,5),CornerRadius=new CornerRadius(6)});
+        var calibrationStep = new StackPanel();
+        calibrationStep.Children.Add(Row(Button("1  加载标定结果…",() => PickFile("标定结果 JSON|*.json",LoadCalibration)),
+            Button("运行教学样例",LoadTeaching),checkCalibration,Button("工位配置",ShowConfiguration),
+            Button("打开工位…",()=>PickFile("工位 JSON|*.json",OpenStation)),
+            Button("保存配置…",()=>SaveFile("workcell.json",SaveStation))));
         checkCalibration.Click += (_,_) => Act(RunCalibrationCheck);
         calibrationStep.Children.Add(notice);
         top.Children.Add(StepCard(calibrationStep));
         DockPanel.SetDock(top,Dock.Top);
         root.Children.Add(top);
         root.Children.Add(tabs);
+        tabs.BorderThickness=new Thickness(0);
         tabs.Items.Add(new TabItem { Header = "工位配置", Content = Configuration() });
         tabs.Items.Add(new TabItem { Header = "抓取换算", Content = GraspView() });
         tabs.Items.Add(new TabItem { Header = "三维运动演示", Content = MotionView() });
-        ((TabItem)tabs.Items[0]).Visibility = Visibility.Collapsed;
+        tabs.Items.Add(new TabItem { Header="工作平面",Content=PlaneView() });
+        tabs.Items.Add(new TabItem { Header="现场验收",Content=AcceptanceView() });
+        tabs.SelectionChanged+=(_,_)=>{if(tabs.SelectedIndex!=2)playback.Stop();};
         tabs.SelectedIndex = 1;
         Closed += (_,_) => playback.Stop();
         Content = root;
@@ -72,7 +79,9 @@ internal sealed partial class WorkcellWindow : Window
             field.TextChanged += (_,_) => InvalidateOutputs();
         foreach (var field in new[] {baseId,captureTool,cameraId,lens,focus,roi,frame})
             field.TextChanged += (_,_) => ClearBasePoint();
-        end.SelectionChanged += (_,_) => { ClearBasePoint(); InvalidateOutputs(); };
+        foreach(var field in new[]{baseId,captureTool,graspTool,cameraId,lens,focus,roi,flange,grasp,rectK})
+            field.TextChanged+=(_,_)=>DiscardTrials();
+        end.SelectionChanged += (_,_) => { ClearBasePoint(); InvalidateOutputs(); DiscardTrials(); };
         domain.SelectionChanged += (_,_) =>
         {
             if (!updating)
@@ -83,7 +92,7 @@ internal sealed partial class WorkcellWindow : Window
             }
         };
         exportGrasp.Click += (_,_) => Act(() => SaveFile("grasp-candidate.json",ExportCandidate));
-        if (current != null) Load(Workcell.Create(current));
+        if (current != null) UseCalibration(current.Validate(mode));
         else header.Text = "加载导出的标定结果，或运行 UR5 教学样例";
         UpdateInputStatus();
     }
@@ -121,6 +130,7 @@ internal sealed partial class WorkcellWindow : Window
         updating = true;
         cell = validated;
         ResetTeaching();
+        ClearStationInputs(validated);
         (exposure,spatial,image,imageId) = (null,null,null,null);
         ClearBasePoint();
         photo.ShowImage(null);
@@ -187,6 +197,7 @@ internal sealed partial class WorkcellWindow : Window
     {
         var value = ApplyEditor();
         cell = value with { ReviewExtrinsics = value.ReviewExtrinsics || extrinsics, ReviewTool = value.ReviewTool || tool };
+        DiscardTrials();
         if (extrinsics) ClearBasePoint();
         InvalidateOutputs();
         UpdateHeader();

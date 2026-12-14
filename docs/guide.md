@@ -2,7 +2,7 @@
 
 ## 五步实拍练习
 
-打开其中一款应用，点击「加载实拍样例」。眼在手上加载 KUKA-1 实拍棋盘，可先选标定帧 `01`。眼在手外加载 ROS-Industrial 固定相机实拍 ChArUco 板，可先选 `00`。顶部步骤用于导航，右上按钮用于执行当步计算或进入下一步。切换步骤会保留当前帧和点号。图像上滚轮以鼠标位置缩放，按住左键可移动视图，双击恢复适应窗口。「1:1」让一个原图像素对应一个屏幕物理像素。
+打开其中一款应用，勾选右上角「教学模式」，点击「实拍样例」。工程模式默认直接展示留出验证总览。眼在手上加载 KUKA-1 实拍棋盘，可先选标定帧 `01`。眼在手外加载 ROS-Industrial 固定相机实拍 ChArUco 板，可先选 `00`。顶部步骤用于导航，右上按钮用于执行当步计算或进入下一步。切换步骤会保留当前帧和点号。图像上滚轮以鼠标位置缩放，按住左键可移动视图，双击恢复适应窗口。「1:1」让一个原图像素对应一个屏幕物理像素。
 
 右侧的「操作与结果」用于查看当前帧和执行计算，「方法与精度」可在加载数据前阅读。图像工具栏的 + / − 以视图中心缩放，放大到 100% 及以上使用最近邻显示像素块。并排图同步缩放。绿点、蓝十字和橙圈的位置始终使用原图像素。切换到去畸变对比时，标记层会收起。
 
@@ -26,7 +26,7 @@
 
 ## 导入自有数据
 
-**从零标定相机**时，打开「导入图像与位姿」，在「导入用途」选择「仅相机标定 · 图像」。把训练照片所在目录填入「图像目录」。如果另有同一相机、同分辨率的独立照片，填入「留出图目录（可选）」，每张照片使用唯一文件主名。将内参留空，选择板规格。加载后检查五项图像质量，点击「估计相机内参」。在第一步展开「查看内参与畸变系数」，选中一张标为「验证」的棋盘图，可同步查看原图、校正图、固定 K、D 的单帧重投影误差及棋盘直线偏差。点击「导出相机参数」保存可重新加载的 camera.json。[Udacity 图库、具体填写值与实测结果](../data/import-examples/Udacity-chessboard/README.md)
+**从零标定相机**时，打开「导入数据」，在「导入用途」选择「仅相机标定 · 图像」。把训练照片所在目录填入「图像目录」。如果另有同一相机、同分辨率的独立照片，填入「留出图目录（可选）」，每张照片使用唯一文件主名。将内参留空，选择板规格。加载后检查五项图像质量，点击「估计相机内参」。在第一步展开「查看内参与畸变系数」，选中一张标为「验证」的棋盘图，可同步查看原图、校正图、固定 K、D 的单帧重投影误差及棋盘直线偏差。点击「导出相机参数」保存可重新加载的 camera.json。[Udacity 图库、具体填写值与实测结果](../data/import-examples/Udacity-chessboard/README.md)
 
 重投影 RMS 偏大时，先展开第一步的「查看参与试算的帧及各帧误差」，在左侧按帧号切换原图，放大问题帧核对检测点、板面和边缘。要比较畸变模型，在「畸变模型」设置径向和切向项数，重新点击「估计相机内参」，然后在同一张留出图对照固定 K、D 的重投影 RMS 和去畸变效果。重新采集时把棋盘固定在平整硬板上，补齐覆盖图中稀疏的区域，并锁定镜头状态。
 
@@ -41,7 +41,7 @@
 0 0 0 1
 ```
 
-「导入图像与位姿」将自有照片、同一时刻的机器人位姿及本次选择的板规格组成新数据集。板规格由导入窗口传给求解器，位姿 CSV 只保存位姿。棋盘和非对称圆点可选「自定义尺寸」或从预设开始修改。ROS-Industrial ChArUco 预设对应固定的格长、标记和字典。Koide 每排 4 点、11 排交错，共 44 点，相邻排半间距错位会占据 8 个横向位置。[KUKA-1 参数](../data/import-examples/KUKA-1/README.md) · [ROS-Industrial 参数](../data/import-examples/ROS-Industrial-ChArUco/README.md)
+「导入数据」将自有照片、同一时刻的机器人位姿及本次选择的板规格组成新数据集。板规格由导入窗口传给求解器，位姿 CSV 只保存位姿。棋盘和非对称圆点可选「自定义尺寸」或从预设开始修改。ROS-Industrial ChArUco 预设对应固定的格长、标记和字典。Koide 每排 4 点、11 排交错，共 44 点，相邻排半间距错位会占据 8 个横向位置。[KUKA-1 参数](../data/import-examples/KUKA-1/README.md) · [ROS-Industrial 参数](../data/import-examples/ROS-Industrial-ChArUco/README.md)
 
 1. 准备同一分辨率的标定图像。每张图用独立的帧 ID 命名，如 `0001.png`。CSV 中的 `id` 与图像文件名去掉扩展名后相同，前导零也须一致。选择 [矩阵模板](../templates/poses-matrix.csv) 或 [六参数模板](../templates/poses-six.csv)。
 2. 眼在手上时将相机固定在机器人末端，靶标固定在基座工作区。眼在手外时相机固定在工作区，靶标固定到末端。每次机器人静止后记录对应的实际末端位姿和图像。改变倾角和转轴方向，覆盖多种距离、视角和画面位置。
@@ -63,9 +63,11 @@
 
 随附 `reports/` 保存实拍验收基线。使用下节命令可生成当前默认样例的报告和窗口截图。日常使用可打开 `release` 中的应用。
 
+[工程保存、样本筛选及性能回归](v3.md)
+
 ## 构建、运行与调试
 
-1. 本工程在 Visual Studio Community 2026、MSVC v145、.NET 10 SDK 和 Windows SDK 上验证。安装「使用 C++ 的桌面开发」与 .NET 桌面开发组件。原工程把工具集固定在 VS 2022 的 `v143`，本机只有 `v145`，因此在编译任何 C++ 源文件前即报 `MSB8020`。现在 `HandEyeNative.vcxproj` 显式引用 `$(DefaultPlatformToolset)`，本机求值为 `v145`。C++ 源码使用 C++17。OpenCV 包内的 `vc16` 是供应方的目录名，可保留原有路径。[MSVC 二进制兼容条件](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017)
+1. 本工程在 Visual Studio Community 2026、MSVC v145、.NET 11 SDK（目标 net10.0-windows） 和 Windows SDK 上验证。安装「使用 C++ 的桌面开发」与 .NET 桌面开发组件。原工程把工具集固定在 VS 2022 的 `v143`，本机只有 `v145`，因此在编译任何 C++ 源文件前即报 `MSB8020`。现在 `HandEyeNative.vcxproj` 显式引用 `$(DefaultPlatformToolset)`，本机求值为 `v145`。C++ 源码使用 C++17。OpenCV 包内的 `vc16` 是供应方的目录名，可保留原有路径。[MSVC 二进制兼容条件](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017)
 2. 将 [OpenCV 4.12.0 Windows 官方包](https://github.com/opencv/opencv/releases/tag/4.12.0) 解压到 `third_party`，使头文件位于 `third_party/opencv/build/include`，库位于 `third_party/opencv/build/x64/vc16/lib`。
 3. 打开 `HandEyes.slnx`，选择 x64 Debug 或 Release，生成解决方案。在解决方案上选择相应的 WPF 启动项目。命令行可从 Visual Studio 开发者终端执行：
 
@@ -75,7 +77,7 @@
    .\tools\stage-release.ps1
    ```
 
-4. 在项目根目录执行下列示例可通过正常窗口路径运行实拍和工位验收。成功时输出目录含 `verified.txt`、报告和快照，失败时查看 `failure.txt`。教学验收还检查放大黑白边界的实际像素、不同 DPI 的选点、直接投影与叠图的一致性，以及两种精度对照。使用 `--verify-learning` 可运行教学验收，`--verify-sample` 可单独运行一键标定。
+4. 在项目根目录执行下列示例可通过正常窗口路径运行实拍和工位验收。成功时输出目录含 `verified.txt`、报告和快照，失败时查看 `failure.txt`。教学验收还检查放大黑白边界的实际像素、不同 DPI 的选点、直接投影与叠图的一致性，以及六组精度对照和样本敏感度。使用 `--verify-learning` 可运行教学验收，`--verify-sample` 可单独运行一键标定。
 
    ```powershell
    .\release\EyeInHand.exe --verify-workcell build\manual-check\EyeInHand

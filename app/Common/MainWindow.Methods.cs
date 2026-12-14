@@ -52,9 +52,15 @@ public partial class MainWindow
                 Method("2　分别读三个误差", "px 比较预测和检测的同号点；mm 比较预测与 PnP 的板原点；° 比较两者的旋转。训练集和留出集按机器人姿态分组。现场绝对精度还需要独立量具或参考点。");
                 Method("3　在当前数据上比较内参", "固定检测点、分组及 Park 方法。试验仅用标定组重估 K、D（固定 k3=0），重算每帧 PnP、X、Y，再与正式方案在共同有效的留出帧上比较。");
                 ComparisonControls(AccuracyTrial.FixedK3, "固定 k3");
-                Method("4　单独比较手眼求解器", "保持正式 K、D、机器人位姿、PnP 和标定组相同，将 Park 换为 Horaud 四元数法。两者都调用 calibrateHandEye，板安装关系都用相同规则求平均。");
+                Method("4　单独比较手眼求解器", "保持正式 K、D、机器人位姿、PnP 和标定组相同，比较 Park、Horaud、Tsai、Andreff 和 Daniilidis。所有方法用相同规则计算板安装关系。");
                 ComparisonControls(AccuracyTrial.Horaud, "Horaud");
-                Method("5　检查影响最大的帧", "放大原图检查角点顺序、反光、运动模糊和配对。对平面小靶可试 IPPE 双解并比较几何一致性；若精化 X、Y，可在标定组联合最小化带鲁棒损失的像素残差。保留全部有效留出帧作评估。");
+                ComparisonControls(AccuracyTrial.Tsai,"Tsai");
+                ComparisonControls(AccuracyTrial.Andreff,"Andreff");
+                ComparisonControls(AccuracyTrial.Daniilidis,"Daniilidis");
+                Method("5　鲁棒联合试算","以 Park 为初值，固定内参，仅使用训练帧对两个刚体进行联合优化。Huber 转折为 2 px，最多迭代 20 轮。");
+                ComparisonControls(AccuracyTrial.Robust,"鲁棒联合");
+                if(result!=null) StabilityControls(result);
+                Method("6　检查影响最大的帧", "放大原图检查角点顺序、反光、运动模糊和配对。对平面小靶可试 IPPE 双解并比较几何一致性；若精化 X、Y，可在标定组联合最小化带鲁棒损失的像素残差。保留全部有效留出帧作评估。");
                 if (result != null)
                     ButtonIn(MethodPanel, "查看旋转差最大的留出帧", (_, _) =>
                     {

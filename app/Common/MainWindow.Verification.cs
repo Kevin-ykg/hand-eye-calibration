@@ -44,6 +44,7 @@ public partial class MainWindow
         SelectFrame(training[0]);
         comparison = 1;
         RefreshLesson();
+        await PreviewReady();
         SelfCheck.Require(formalUndistorted != null, "已加载的正式内参应能生成去畸变预览。");
         var copy = Descendants<CopyText>(Inspector).First(t => t.Text.Length > 1);
         copy.Select(0,2);
@@ -63,6 +64,7 @@ public partial class MainWindow
 
         Steps.SelectedIndex = (int)Lesson.Pnp;
         await Work(EnsurePnp);
+        await PreviewReady();
         var frame = Selected ?? throw new InvalidDataException("没有选中的实拍帧。");
         SelfCheck.Require(frame.RotationVector?.Length == 3 && frame.Reprojected?.Length == frame.Detected?.Length &&
             frame.Reprojected != null, "缺少同一帧的 PnP 中间量。");
@@ -138,6 +140,7 @@ public partial class MainWindow
         SelfCheck.Require(!reveal && PredictionLayer.IsChecked == true && DetectedLayer.IsEnabled == false &&
             Photo.SelectedPoint == 1, "留出帧未先显示独立预测，或板点选择丢失。");
         VerifyProjection(heldOut, useRobotChain: true);
+        await PreviewReady();
         var scale = SceneProjection().Scale;
         Point origin = OriginOnScreen();
         ZoomSceneAt(cursor,120);
@@ -146,8 +149,10 @@ public partial class MainWindow
             SceneProjection().Scale > scale, "三维视图缩放锚点或平移量错误。");
         SceneResetClicked(this,new RoutedEventArgs());
         SelectFrame(result.Holdout.Skip(1).First());
+        await PreviewReady();
         SelfCheck.Require(scale == SceneProjection().Scale && OriginOnScreen() == origin, "切换实拍帧后基座原点或比例发生变化。");
         SelectFrame(heldOut);
+        await PreviewReady();
         SavePreview(Path.Combine(folder,"predict.png"));
         NextButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         SelfCheck.Require(reveal && DetectedLayer.IsChecked == true && PnpLayer.IsEnabled,
@@ -162,6 +167,17 @@ public partial class MainWindow
             "带采集质量提示的样例应可运行固定 k3 对照。");
         await Work(_ => CompareAccuracy(AccuracyTrial.Horaud));
 
+        foreach(var variant in new[]{AccuracyTrial.Tsai,AccuracyTrial.Andreff,AccuracyTrial.Daniilidis,AccuracyTrial.Robust})
+        {
+            await Work(_=>CompareAccuracy(variant));
+            var experiment=accuracyResults[variant];
+            SelfCheck.Require(experiment.Shared==result!.Holdout.Count() && double.IsFinite(experiment.Candidate.ChainPx),
+                $"{variant} 验证样本不足。");
+        }
+        stability=(result!,await Task.Run(()=>Resample(result!,default)));
+        SelfCheck.Require(stability.Value.Value.Rows.Length>0,"重采样诊断失败。");
+        methodState=null;
+        RefreshLesson();
         var solver = accuracyResults[AccuracyTrial.Horaud];
         SelfCheck.Require(solver.Shared > 0 && Math.Abs(solver.Baseline.PnpPx - solver.Candidate.PnpPx) < 1e-9
             && ReferenceEquals(originalFit, handEye)

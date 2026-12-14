@@ -21,6 +21,23 @@ public partial class MainWindow
                 return;
             }
             var (mm,deg) = Geometry.Difference(poses[..16],poses[16..]);
+            var a=GraspGeometry.Axis(poses[..16],2);
+            var b=GraspGeometry.Axis(poses[16..],2);
+            var arrow=new Canvas { Height=102, Background=Panel };
+            var center=new System.Windows.Point(84,52);
+            AddLine(arrow,new(34,52),new(135,52),Muted,1);
+            AddLine(arrow,new(84,3),new(84,100),Muted,1);
+            void Normal(System.Windows.Media.Media3D.Vector3D v,System.Windows.Media.Brush color,int i)
+            {
+                var tip=center+new System.Windows.Vector(v.X*48,v.Y*48);
+                AddLine(arrow,center,tip,color,2);
+                Dot(tip,color,4,arrow);
+                AddText(arrow,$"法向 {i}   Z {v.Z:F2}",new(143,12+i*22),color);
+            }
+            Normal(a,Tea,1);
+            Normal(b,System.Windows.Media.Brushes.DarkOrange,2);
+            if(panel.Children.OfType<Canvas>().FirstOrDefault() is {} previous)panel.Children.Remove(previous);
+            panel.Children.Add(arrow);
             bool similar = Math.Abs(errors[0]-errors[1]) <= .25 && deg >= 5;
             detail.Text = $"候选 1 · {errors[0]:F3} px\n候选 2 · {errors[1]:F3} px\n" +
                 $"相互差异 {mm:F2} mm · {deg:F2}°" + (similar ? "\n像素误差接近而姿态差较大，请核对。" : "") +

@@ -71,6 +71,7 @@ internal sealed partial class WorkcellWindow
     {
         candidate = null;
         usedSpatial = null;
+        usedPixel=null;
         usedPoint = null;
         usedFeatures = null;
         usedSolution = null;
@@ -86,6 +87,8 @@ internal sealed partial class WorkcellWindow
     private void InvalidateOutputs()
     {
         if (updating) return;
+        ClearFieldReport();
+        planeOutput.Text="";
         graspError.Text = "";
         candidates.ItemsSource = null;
         ClearCandidate();
@@ -141,7 +144,7 @@ internal sealed partial class WorkcellWindow
             Workcell = settings.Name, settings.BaseFromPlane, settings.WorkpieceFromGraspTcp,
             settings.FlangeFromGraspTcp, settings.RectifiedK, settings.ApproachMm, settings.RetreatMm,
             ExposurePose = mode == Setup.EyeInHand ? exposure : null,
-            SpatialTarget = usedSpatial, SinglePoint = usedPoint, PlanarFeatures = usedFeatures,
+            PixelTarget=usedPixel,SpatialTarget = usedSpatial, SinglePoint = usedPoint, PlanarFeatures = usedFeatures,
             PlanarSolution = usedSolution, RetreatDirection = withdraw.SelectedIndex == 1 ? "base+Z" : "tcp-Z",
             Candidate = candidate
         });

@@ -7,7 +7,8 @@ internal sealed class Observation(Frame frame, bool heldOut)
 {
     public Frame Frame { get; } = frame;
     public bool HeldOut { get; } = heldOut;
-    public string Group => HeldOut ? "验证" : "标定";
+    public bool Excluded { get; set; }
+    public string Group => HeldOut ? "验证" : Excluded ? "停用" : "标定";
     public string Status { get; set; } = "待处理";
     public double[]? Detected { get; set; }
     public bool ImageMatchesCamera { get; set; }
@@ -25,7 +26,7 @@ internal sealed class Observation(Frame frame, bool heldOut)
 
 internal record Detections(List<Observation> Frames, int Width, int Height, CameraImageQuality Quality)
 {
-    public Observation[] Training => Frames.Where(f => !f.HeldOut && f.Detected != null).ToArray();
+    public Observation[] Training => Frames.Where(f => !f.HeldOut && !f.Excluded && f.Detected != null).ToArray();
 }
 
 internal record IntrinsicsFit(Camera Camera, double Rms, IReadOnlyDictionary<string, double> FrameRms);
@@ -70,8 +71,8 @@ internal static class Calibration
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    var first = Datasets.Image(obs.Frame.Image);
-                    (width,height) = (first.PixelWidth,first.PixelHeight);
+                    // 只读取尺寸，完整像素交给下方检测线程一次解码。
+                    (width,height)=Datasets.ImageSize(obs.Frame.Image);
                     break;
                 }
                 catch (Exception e) when (e is IOException or NotSupportedException or FileFormatException) { }
@@ -79,7 +80,7 @@ internal static class Calibration
         }
         if (width > 0 && height > 0) data.Capture?.CheckDimensions(width,height);
         int completed = 0;
-        Parallel.ForEach(observations, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount),
+        Parallel.ForEach(observations, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(board.Charuco==null ? 4 : 3, Environment.ProcessorCount),
             CancellationToken = token }, obs =>
         {
             byte[]? gray = null;
@@ -184,12 +185,12 @@ internal static class Calibration
         return (pose,rotation,projected ? pixels : null);
     }
 
-    public static HandEyeFit Fit(Setup setup, Detections detections, bool useHoraud = false)
+    public static HandEyeFit Fit(Setup setup, Detections detections, bool useHoraud = false,int variant=0)
     {
         var train = detections.Training.Where(o => o.CameraFromBoard != null).ToList();
         if (train.Count < 5) throw new InvalidDataException("有效标定帧不足，无法求解手眼外参。");
         var x = Solve(setup, train.Select(o => o.Frame.Robot).ToArray(),
-            train.Select(o => o.CameraFromBoard!).ToArray(), useHoraud);
+            train.Select(o => o.CameraFromBoard!).ToArray(), useHoraud,variant);
         var mount = Geometry.Average(train.Select(o => Geometry.Multiply(
             Geometry.Multiply(RobotFactor(setup, o.Frame.Robot), x), o.CameraFromBoard!)).ToArray());
         return new(x, mount);
@@ -242,13 +243,13 @@ internal static class Calibration
         setup == Setup.EyeInHand ? g : Geometry.Inverse(g);
 
     internal static double[] Solve(Setup setup, IReadOnlyList<double[]> robot, IReadOnlyList<double[]> board,
-        bool useHoraud = false)
+        bool useHoraud = false,int variant=0)
     {
         var x = new double[16];
         var g = robot.SelectMany(p => p).ToArray();
         var c = board.SelectMany(p => p).ToArray();
         int fixedCamera = setup == Setup.EyeToHand ? 1 : 0;
-        int code = useHoraud ? Native.he_solve_horaud(g, c, robot.Count, fixedCamera, x)
+        int code = variant!=0 ? Native.he_compare_solver(g,c,robot.Count,fixedCamera,variant,x) : useHoraud ? Native.he_solve_horaud(g, c, robot.Count, fixedCamera, x)
             : Native.he_solve(g, c, robot.Count, fixedCamera, x);
         if (code == -2) throw new InvalidDataException("旋转激励不足。标定组须有至少两条不平行的旋转轴。");
         if (code != 1) throw new InvalidDataException("手眼求解失败。请核对坐标方向、配对和姿态分布。");
